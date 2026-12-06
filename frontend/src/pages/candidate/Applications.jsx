@@ -81,7 +81,10 @@ function Applications() {
 
             <button
               onClick={() => {
-                localStorage.clear();
+                localStorage.removeItem("smarthire_token");
+                localStorage.removeItem("smarthire_user");
+                localStorage.removeItem("token");
+                localStorage.removeItem("user");
                 navigate("/");
               }}
               className="text-sm text-neutral-500 hover:text-black transition cursor-pointer"

@@ -1,9 +1,14 @@
 import bcrypt
 import jwt
+import os
+import hashlib
 from datetime import datetime, timedelta
 from typing import Optional
+from .env import load_project_env
 
-SECRET_KEY = "smarthire-super-secret-key-change-in-production"
+load_project_env()
+
+SECRET_KEY = os.getenv("SMARTHIRE_SECRET_KEY", "dev-only-change-me-before-deployment")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24
 
@@ -23,3 +28,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     expire = datetime.utcnow() + (expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
     to_encode.update({"exp": expire})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def hash_reset_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()

@@ -4,6 +4,8 @@ from typing import List, Optional
 from ..db import get_db
 from ..models import Job, JobStatus
 from ..schemas import JobCreate, JobResponse, JobUpdate
+from ..dependencies import require_role
+from ..models import User, UserRole
 
 router = APIRouter(prefix="/api/jobs", tags=["Jobs"])
 
@@ -22,10 +24,10 @@ def get_job_detail(job_id: int, db: Session = Depends(get_db)):
     return job
 
 @router.post("", response_model=JobResponse)
-def create_job(job_in: JobCreate, created_by: int = 1, db: Session = Depends(get_db)):
+def create_job(job_in: JobCreate, db: Session = Depends(get_db), current_user: User = Depends(require_role(UserRole.HR))):
     job = Job(
         **job_in.model_dump(),
-        created_by=created_by,
+        created_by=current_user.id,
         status=JobStatus.ACTIVE
     )
     db.add(job)
@@ -34,10 +36,12 @@ def create_job(job_in: JobCreate, created_by: int = 1, db: Session = Depends(get
     return job
 
 @router.put("/{job_id}", response_model=JobResponse)
-def update_job(job_id: int, payload: JobUpdate, db: Session = Depends(get_db)):
+def update_job(job_id: int, payload: JobUpdate, db: Session = Depends(get_db), current_user: User = Depends(require_role(UserRole.HR))):
     job = db.query(Job).filter(Job.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    if job.created_by != current_user.id:
+        raise HTTPException(status_code=403, detail="You can only update jobs created by your account.")
     
     update_data = payload.model_dump(exclude_unset=True)
     if "status" in update_data and update_data["status"]:
@@ -52,10 +56,12 @@ def update_job(job_id: int, payload: JobUpdate, db: Session = Depends(get_db)):
     return job
 
 @router.patch("/{job_id}/status", response_model=JobResponse)
-def toggle_job_status(job_id: int, status_val: str, db: Session = Depends(get_db)):
+def toggle_job_status(job_id: int, status_val: str, db: Session = Depends(get_db), current_user: User = Depends(require_role(UserRole.HR))):
     job = db.query(Job).filter(Job.id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+    if job.created_by != current_user.id:
+        raise HTTPException(status_code=403, detail="You can only update jobs created by your account.")
     job.status = JobStatus.ACTIVE if status_val.lower() == "active" else JobStatus.CLOSED
     db.commit()
     db.refresh(job)

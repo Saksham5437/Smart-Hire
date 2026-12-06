@@ -107,6 +107,29 @@ const DEFAULT_QUESTIONS = [
   },
 ];
 
+function AIAssistantFace({ isListening, questionNumber }) {
+  return (
+    <div className="rounded-2xl border border-cyan-900/60 bg-gradient-to-br from-cyan-950/70 via-[#141414] to-violet-950/60 p-4 shadow-xl">
+      <div className="flex items-center justify-between mb-3">
+        <div>
+          <p className="text-xs font-semibold text-cyan-200">AI Interviewer</p>
+          <p className="text-[10px] text-neutral-500">Listening and evaluating Q{questionNumber}</p>
+        </div>
+        <span className={`h-2 w-2 rounded-full ${isListening ? "bg-emerald-400 animate-pulse" : "bg-cyan-400"}`} />
+      </div>
+      <div className={`ai-face mx-auto ${isListening ? "ai-face-listening" : ""}`} aria-label="Animated AI interviewer avatar">
+        <div className="ai-face-glow" />
+        <div className="ai-eye ai-eye-left" />
+        <div className="ai-eye ai-eye-right" />
+        <div className="ai-mouth" />
+      </div>
+      <p className="mt-3 text-center text-[11px] text-cyan-100/70">
+        {isListening ? "I’m listening… speak naturally." : "Ready for your answer."}
+      </p>
+    </div>
+  );
+}
+
 function SecureInterview() {
   const { applicationId } = useParams();
   const navigate = useNavigate();
@@ -122,6 +145,8 @@ function SecureInterview() {
   const [proctoringAlert, setProctoringAlert] = useState("");
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState("");
+  const [interimTranscript, setInterimTranscript] = useState("");
+  const [speechError, setSpeechError] = useState("");
 
   // Countdown timer per question
   const [timeLeft, setTimeLeft] = useState(120);
@@ -134,6 +159,8 @@ function SecureInterview() {
   const answersListRef = useRef([]);
   const questionsRef = useRef(DEFAULT_QUESTIONS);
   const currentIndexRef = useRef(0);
+  const starterAnswerRef = useRef("");
+  const recognitionRestartTimerRef = useRef(null);
 
   useEffect(() => {
     isRecordingRef.current = isRecording;
@@ -265,22 +292,30 @@ function SecureInterview() {
     if (SpeechRecognition) {
       const recognition = new SpeechRecognition();
       recognition.continuous = true;
-      recognition.interimResults = false;
-      recognition.lang = "en-US";
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 3;
+      recognition.lang = navigator.language || "en-US";
 
       recognition.onresult = (event) => {
         let finalChunk = "";
+        let interimChunk = "";
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const res = event.results[i];
-          if (res && res[0] && res[0].transcript) {
-            finalChunk += " " + res[0].transcript.trim();
+          const transcript = res?.[0]?.transcript?.trim() || "";
+          if (res.isFinal) {
+            finalChunk += ` ${transcript}`;
+          } else {
+            interimChunk += ` ${transcript}`;
           }
         }
+
+        setInterimTranscript(interimChunk.trim());
 
         if (finalChunk.trim()) {
           setCurrentAnswer((prev) => {
             const cleanPrev = (prev || "").trim();
             const cleanChunk = finalChunk.trim();
+            if (!cleanChunk || cleanPrev.endsWith(cleanChunk)) return cleanPrev;
             return cleanPrev ? `${cleanPrev} ${cleanChunk}` : cleanChunk;
           });
         }
@@ -289,18 +324,21 @@ function SecureInterview() {
       recognition.onerror = (e) => {
         console.warn("Speech recognition error:", e.error);
         if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+          setSpeechError("Microphone permission was denied. Allow microphone access and try again.");
           setIsRecording(false);
+        } else if (e.error === "audio-capture") {
+          setSpeechError("No working microphone was found.");
         }
       };
 
       recognition.onend = () => {
         if (isRecordingRef.current) {
-          try {
-            recognition.start();
-          } catch (e) {
-            // Ignore
-          }
+          window.clearTimeout(recognitionRestartTimerRef.current);
+          recognitionRestartTimerRef.current = window.setTimeout(() => {
+            try { recognition.start(); } catch (e) { /* browser is already restarting */ }
+          }, 120);
         } else {
+          setInterimTranscript("");
           setIsRecording(false);
         }
       };
@@ -341,6 +379,7 @@ function SecureInterview() {
       if (recognitionRef.current) {
         recognitionRef.current.stop();
       }
+      window.clearTimeout(recognitionRestartTimerRef.current);
     };
   }, [applicationId, requestCameraAccess]);
 
@@ -353,8 +392,11 @@ function SecureInterview() {
     setTimeLeft(initialTime);
 
     if (currentQ.type === "programming") {
-      setCurrentAnswer(currentQ.code_template || "# Write your solution below\n");
+      const starterCode = currentQ.code_template || "# Write your solution below\n";
+      starterAnswerRef.current = starterCode.trim();
+      setCurrentAnswer(starterCode);
     } else {
+      starterAnswerRef.current = "";
       setCurrentAnswer("");
     }
   }, [currentIndex, questions]);
@@ -371,14 +413,17 @@ function SecureInterview() {
     const idx = currentIndexRef.current;
     const currentQ = activeQuestions[idx] || activeQuestions[0];
 
-    const finalAnswerText = (forcedAnswer !== null ? forcedAnswer : currentAnswerRef.current).trim();
+    const rawAnswerText = (forcedAnswer !== null ? forcedAnswer : currentAnswerRef.current).trim();
+    const finalAnswerText = starterAnswerRef.current && rawAnswerText === starterAnswerRef.current
+      ? ""
+      : rawAnswerText;
 
     const updatedAnswers = [
       ...answersListRef.current,
       {
         question_id: currentQ.id || (idx + 1),
         question_text: currentQ.question || "Interview Question",
-        answer_text: finalAnswerText || (currentQ.type === "programming" ? "# No code submitted" : "No answer provided"),
+        answer_text: finalAnswerText,
       },
     ];
 
@@ -436,6 +481,8 @@ function SecureInterview() {
       setIsRecording(false);
     } else {
       try {
+          setSpeechError("");
+          setInterimTranscript("");
         isRecordingRef.current = true;
         recognitionRef.current.start();
         setIsRecording(true);
@@ -638,6 +685,12 @@ function SecureInterview() {
                     : "text-neutral-100 resize-none"
                 }`}
               />
+              {interimTranscript && (
+                <p className="mt-2 rounded-lg border border-cyan-900/50 bg-cyan-950/20 px-3 py-2 text-xs italic text-cyan-200/80">
+                  Live transcript: {interimTranscript}
+                </p>
+              )}
+              {speechError && <p className="mt-2 text-xs text-red-300">{speechError}</p>}
             </div>
 
             {/* Next / Submit Button */}
@@ -665,6 +718,7 @@ function SecureInterview() {
 
           {/* Right Proctoring Thumbnail Box */}
           <div className="space-y-4">
+            <AIAssistantFace isListening={isRecording} questionNumber={currentIndex + 1} />
             <div className="rounded-2xl border border-neutral-800 bg-[#141414] p-4 overflow-hidden shadow-xl">
               <div className="flex items-center justify-between mb-3 px-1">
                 <span className="text-xs font-medium text-neutral-400">Live Video Stream</span>

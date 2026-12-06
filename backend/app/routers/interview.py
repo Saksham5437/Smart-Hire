@@ -5,7 +5,8 @@ from typing import List, Optional
 from datetime import datetime
 
 from ..db import get_db
-from ..models import Application, Interview, ApplicationStage, EligibilityStatus
+from ..models import Application, Interview, ApplicationStage, EligibilityStatus, User, UserRole
+from ..dependencies import get_current_user
 from ..services.ai_service import generate_interview_questions, evaluate_candidate_answer
 
 router = APIRouter(prefix="/api/applications", tags=["AI Interview"])
@@ -22,7 +23,7 @@ class CompleteInterviewPayload(BaseModel):
 
 
 @router.post("/{application_id}/interview/start")
-def start_or_resume_interview(application_id: int, db: Session = Depends(get_db)):
+def start_or_resume_interview(application_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """
     Initializes or resumes the AI interview session strictly keyed to application_id.
     Generates dynamic questions tailored to the job's required skills.
@@ -33,6 +34,8 @@ def start_or_resume_interview(application_id: int, db: Session = Depends(get_db)
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Application #{application_id} not found."
         )
+    if current_user.role != UserRole.CANDIDATE or app.candidate_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the owning candidate can start this interview.")
 
     # Check eligibility triage rules:
     # Match >= 85%: Eligible
@@ -88,7 +91,8 @@ def start_or_resume_interview(application_id: int, db: Session = Depends(get_db)
 def finalize_interview(
     application_id: int,
     payload: CompleteInterviewPayload,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     Processes candidate responses through the AI evaluation engine,
@@ -103,16 +107,33 @@ def finalize_interview(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Active interview record not found for this application."
         )
+    if current_user.role != UserRole.CANDIDATE or app.candidate_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the owning candidate can submit this interview.")
 
     evaluations = []
     total_score = 0.0
 
+    question_lookup = {
+        str(question.get("id")): question
+        for question in (interview.questions_json or [])
+        if isinstance(question, dict)
+    }
+
     for item in payload.answers:
-        eval_result = evaluate_candidate_answer(item.question_text, item.answer_text)
+        question_meta = question_lookup.get(str(item.question_id), {})
+        submitted_answer = (item.answer_text or "").strip()
+        starter_code = (question_meta.get("code_template") or "").strip()
+
+        # The coding editor is pre-filled with starter code. If the candidate
+        # submits it unchanged, it is not an answer and must score zero.
+        if starter_code and "\n".join(submitted_answer.split()).strip() == "\n".join(starter_code.split()).strip():
+            submitted_answer = ""
+
+        eval_result = evaluate_candidate_answer(item.question_text, submitted_answer)
         evaluations.append({
             "question_id": item.question_id,
             "question": item.question_text,
-            "answer": item.answer_text,
+            "answer": submitted_answer or "No answer provided",
             **eval_result
         })
         total_score += eval_result["overall"]
@@ -139,7 +160,7 @@ def finalize_interview(
 
 
 @router.get("/{application_id}/interview/results")
-def get_interview_results(application_id: int, db: Session = Depends(get_db)):
+def get_interview_results(application_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """
     Retrieves full transcript and question-by-question breakdown for HR review.
     """
@@ -149,6 +170,9 @@ def get_interview_results(application_id: int, db: Session = Depends(get_db)):
             status_code=status.HTTP_404_NOT_FOUND,
             detail="No interview evaluation found for this application."
         )
+    app = db.query(Application).filter(Application.id == application_id).first()
+    if current_user.role == UserRole.CANDIDATE and (not app or app.candidate_id != current_user.id):
+        raise HTTPException(status_code=403, detail="You cannot access these interview results.")
 
     return {
         "application_id": application_id,

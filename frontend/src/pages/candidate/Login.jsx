@@ -1,6 +1,7 @@
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useState, useEffect } from "react";
 import API from "../../services/api";
+import PasswordInput from "../../components/PasswordInput";
 
 function UnifiedLogin({ initialRole }) {
   const location = useLocation();
@@ -177,26 +178,9 @@ function UnifiedLogin({ initialRole }) {
               />
             </div>
 
-            {/* Password Field */}
             <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label
-                  htmlFor="password"
-                  className="text-xs font-medium text-neutral-700"
-                >
-                  Password
-                </label>
-              </div>
-
-              <input
-                id="password"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full border border-neutral-300 rounded-xl px-4 py-2.5 text-sm outline-none transition focus:border-black focus:ring-1 focus:ring-black bg-white"
-              />
+              <PasswordInput id="password" label="Password" value={password} onChange={(e) => setPassword(e.target.value)} className="[&_label]:text-xs [&_label]:text-neutral-700" />
+              <div className="mt-2 text-right"><Link to="/forgot-password" className="text-xs text-neutral-500 hover:text-black hover:underline">Forgot password?</Link></div>
             </div>
 
             {/* Submit Button */}

@@ -1,8 +1,8 @@
 import enum
 from datetime import datetime
 from sqlalchemy import (
-    Column, Integer, String, Text, ForeignKey, 
-    DateTime, Enum, Float, JSON
+    Column, Integer, String, Text, ForeignKey,
+    DateTime, Enum, Float, JSON, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from .db import Base
@@ -37,6 +37,8 @@ class User(Base):
     name = Column(String(120), nullable=False)
     email = Column(String(150), unique=True, index=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
+    password_reset_token_hash = Column(String(64), nullable=True)
+    password_reset_expires_at = Column(DateTime, nullable=True)
     role = Column(Enum(UserRole), default=UserRole.CANDIDATE, nullable=False)
     phone = Column(String(30), nullable=True)
     location = Column(String(180), nullable=True)
@@ -74,6 +76,7 @@ class Job(Base):
 
 class Application(Base):
     __tablename__ = "applications"
+    __table_args__ = (UniqueConstraint("candidate_id", "job_id", name="uq_application_candidate_job"),)
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     candidate_id = Column(Integer, ForeignKey("users.id"), nullable=False)

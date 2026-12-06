@@ -1,6 +1,7 @@
 import { Link, useNavigate } from "react-router-dom";
 import { useState } from "react";
 import API from "../../services/api";
+import PasswordInput from "../../components/PasswordInput";
 
 function HRRegister() {
   const [formData, setFormData] = useState({
@@ -34,8 +35,8 @@ function HRRegister() {
 
     try {
       const payload = {
-        name: formData.name,
-        email: formData.email,
+        name: formData.name.trim(),
+        email: formData.email.trim().toLowerCase(),
         password: formData.password,
         role: "hr",
         company: formData.company,
@@ -51,15 +52,24 @@ function HRRegister() {
       navigate("/hr/dashboard");
     } catch (err) {
       const detail = err.response?.data?.detail;
-      if (
+      if (!err.response) {
+        setError("Unable to reach the server. Please make sure the backend is running.");
+      } else if (Array.isArray(detail)) {
+        const msg = detail.map((d) => d?.msg).filter(Boolean).join(" ");
+        setError(msg || "Registration failed. Please check your information.");
+      } else if (
         typeof detail === "string" &&
         (detail.toLowerCase().includes("email already") ||
           detail.toLowerCase().includes("already registered") ||
           detail.toLowerCase().includes("taken"))
       ) {
         setError("Email already taken.");
+      } else if (typeof detail === "string" && detail) {
+        setError(detail);
+      } else if (err.response.status >= 500) {
+        setError("Server error during registration. Please try again.");
       } else {
-        setError(detail || "Registration failed. Please check your information.");
+        setError("Registration failed. Please check your information.");
       }
     } finally {
       setLoading(false);
@@ -198,41 +208,11 @@ function HRRegister() {
             {/* Passwords */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
-                <label
-                  htmlFor="password"
-                  className="block text-sm font-medium mb-1.5"
-                >
-                  Password
-                </label>
-
-                <input
-                  id="password"
-                  type="password"
-                  required
-                  value={formData.password}
-                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
-                  placeholder="••••••••"
-                  className="w-full border border-neutral-300 rounded-lg px-4 py-2.5 text-sm outline-none transition focus:border-black focus:ring-1 focus:ring-black"
-                />
+                <PasswordInput id="password" label="Password" value={formData.password} onChange={(e) => setFormData({ ...formData, password: e.target.value })} />
               </div>
 
               <div>
-                <label
-                  htmlFor="confirmPassword"
-                  className="block text-sm font-medium mb-1.5"
-                >
-                  Confirm password
-                </label>
-
-                <input
-                  id="confirmPassword"
-                  type="password"
-                  required
-                  value={formData.confirmPassword}
-                  onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
-                  placeholder="••••••••"
-                  className="w-full border border-neutral-300 rounded-lg px-4 py-2.5 text-sm outline-none transition focus:border-black focus:ring-1 focus:ring-black"
-                />
+                <PasswordInput id="confirmPassword" label="Confirm password" value={formData.confirmPassword} onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })} />
               </div>
             </div>
 

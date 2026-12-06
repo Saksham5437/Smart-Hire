@@ -45,7 +45,7 @@ function InterviewResults() {
 
   const candidate = app?.candidate || {};
   const job = app?.job || {};
-  const score = app?.ai_interview_score != null ? app.ai_interview_score : 88.0;
+  const score = app?.ai_interview_score ?? 0;
 
   return (
     <div className="min-h-screen bg-white text-[#111111]">
@@ -147,7 +147,7 @@ function InterviewResults() {
             <div className="mt-5 space-y-3 text-sm">
               <div>
                 <p className="text-xs text-gray-500">Total Questions</p>
-                <p className="font-semibold">{evaluations.length || 3} Questions Answered</p>
+                <p className="font-semibold">{evaluations.length} Questions Evaluated</p>
               </div>
 
               <div>
@@ -198,7 +198,7 @@ function InterviewResults() {
                     </div>
 
                     <span className="rounded-full bg-black text-white px-3.5 py-1 text-xs font-semibold shrink-0">
-                      {item.overall || 85}%
+                      {item.overall ?? 0}%
                     </span>
                   </div>
 
@@ -212,22 +212,22 @@ function InterviewResults() {
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                     <div className="rounded-lg bg-gray-50 p-3 border border-gray-100">
                       <p className="text-gray-400">Relevance</p>
-                      <p className="text-base font-semibold text-black mt-0.5">{item.relevance || 85}%</p>
+                      <p className="text-base font-semibold text-black mt-0.5">{item.relevance ?? 0}%</p>
                     </div>
 
                     <div className="rounded-lg bg-gray-50 p-3 border border-gray-100">
                       <p className="text-gray-400">Correctness</p>
-                      <p className="text-base font-semibold text-black mt-0.5">{item.correctness || 85}%</p>
+                      <p className="text-base font-semibold text-black mt-0.5">{item.correctness ?? 0}%</p>
                     </div>
 
                     <div className="rounded-lg bg-gray-50 p-3 border border-gray-100">
                       <p className="text-gray-400">Completeness</p>
-                      <p className="text-base font-semibold text-black mt-0.5">{item.completeness || 85}%</p>
+                      <p className="text-base font-semibold text-black mt-0.5">{item.completeness ?? 0}%</p>
                     </div>
 
                     <div className="rounded-lg bg-gray-50 p-3 border border-gray-100">
                       <p className="text-gray-400">Skill Alignment</p>
-                      <p className="text-base font-semibold text-black mt-0.5">{item.skill_alignment || 85}%</p>
+                      <p className="text-base font-semibold text-black mt-0.5">{item.skill_alignment ?? 0}%</p>
                     </div>
                   </div>
 

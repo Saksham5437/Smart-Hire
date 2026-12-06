@@ -4,20 +4,27 @@ from typing import List, Optional
 from datetime import datetime
 
 from ..db import get_db
-from ..models import Application, Job, User, SecurityEvent, ApplicationStage, Interview
-from ..schemas import ApplicationCreate, ApplicationResponse, SecurityEventCreate, InterviewScheduleCreate
+from ..models import Application, Job, User, UserRole, SecurityEvent, ApplicationStage, Interview
+from ..schemas import ApplicationCreate, ApplicationResponse, SecurityEventCreate, InterviewScheduleCreate, FinalDecisionRequest
+from ..dependencies import get_current_user, require_role
 
 router = APIRouter(prefix="/api/applications", tags=["Applications"])
 
 
 @router.post("", response_model=ApplicationResponse)
-def apply_to_job(payload: ApplicationCreate, db: Session = Depends(get_db)):
+def apply_to_job(payload: ApplicationCreate, db: Session = Depends(get_db), current_user: User = Depends(require_role(UserRole.CANDIDATE))):
     """
     Candidate submits an application for a specific job.
     Includes duplicate check to prevent applying twice to the same job.
     """
+    job = db.query(Job).filter(Job.id == payload.job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    if job.status.value != "Active":
+        raise HTTPException(status_code=400, detail="This job is no longer accepting applications.")
+
     existing_app = db.query(Application).filter(
-        Application.candidate_id == payload.candidate_id,
+        Application.candidate_id == current_user.id,
         Application.job_id == payload.job_id
     ).first()
 
@@ -28,7 +35,7 @@ def apply_to_job(payload: ApplicationCreate, db: Session = Depends(get_db)):
         )
 
     new_app = Application(
-        candidate_id=payload.candidate_id,
+        candidate_id=current_user.id,
         job_id=payload.job_id,
         stage=ApplicationStage.APPLIED,
         identity_match_score=payload.identity_match_score,
@@ -46,13 +53,16 @@ def get_all_applications(
     job_id: Optional[int] = None,
     candidate_id: Optional[int] = None,
     stage: Optional[str] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     Retrieves applications, optionally filtered by candidate_id, job_id or stage.
     """
     query = db.query(Application)
-    if candidate_id is not None:
+    if current_user.role == UserRole.CANDIDATE:
+        query = query.filter(Application.candidate_id == current_user.id)
+    if candidate_id is not None and current_user.role == UserRole.HR:
         query = query.filter(Application.candidate_id == candidate_id)
     if job_id is not None:
         query = query.filter(Application.job_id == job_id)
@@ -63,7 +73,7 @@ def get_all_applications(
 
 
 @router.get("/{application_id}", response_model=ApplicationResponse)
-def get_application_by_id(application_id: int, db: Session = Depends(get_db)):
+def get_application_by_id(application_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """
     Critical Fix: Resolves the exact application by applicationId first,
     guaranteeing profile consistency and preventing candidate data mismatch.
@@ -74,6 +84,8 @@ def get_application_by_id(application_id: int, db: Session = Depends(get_db)):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Application #{application_id} not found."
         )
+    if current_user.role == UserRole.CANDIDATE and app.candidate_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You cannot access this application.")
     return app
 
 
@@ -81,7 +93,8 @@ def get_application_by_id(application_id: int, db: Session = Depends(get_db)):
 def record_security_event(
     application_id: int,
     payload: SecurityEventCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     Records proctoring telemetry (e.g. TAB_SWITCH, MULTIPLE_FACES) tied to the application.
@@ -92,6 +105,8 @@ def record_security_event(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Application not found."
         )
+    if current_user.role == UserRole.CANDIDATE and app.candidate_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You cannot record events for this application.")
 
     event = SecurityEvent(
         application_id=application_id,
@@ -107,7 +122,7 @@ def record_security_event(
 
 
 @router.get("/{application_id}/security-report")
-def get_security_report(application_id: int, db: Session = Depends(get_db)):
+def get_security_report(application_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_role(UserRole.HR))):
     """
     Fetches the proctoring history for a specific application.
     """
@@ -145,7 +160,8 @@ def get_security_report(application_id: int, db: Session = Depends(get_db)):
 def schedule_human_interview(
     application_id: int,
     payload: InterviewScheduleCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.HR))
 ):
     """
     Schedules human interview for a specific application.
@@ -176,8 +192,9 @@ def schedule_human_interview(
     interview.status = "Interview Scheduled"
 
     try:
-        dt_str = f"{payload.interview_date} {payload.interview_time}"
-        interview.scheduled_at = datetime.strptime(payload.interview_date, "%Y-%m-%d")
+        interview.scheduled_at = datetime.strptime(
+            f"{payload.interview_date} {payload.interview_time}", "%Y-%m-%d %H:%M"
+        )
     except Exception:
         interview.scheduled_at = datetime.utcnow()
 
@@ -203,13 +220,15 @@ def schedule_human_interview(
 
 
 @router.get("/{application_id}/schedule")
-def get_interview_schedule(application_id: int, db: Session = Depends(get_db)):
+def get_interview_schedule(application_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """
     Retrieves human interview schedule information for an application.
     """
     app = db.query(Application).filter(Application.id == application_id).first()
     if not app:
         raise HTTPException(status_code=404, detail="Application not found")
+    if current_user.role == UserRole.CANDIDATE and app.candidate_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You cannot access this schedule.")
 
     interview = db.query(Interview).filter(Interview.application_id == application_id).first()
     return {
@@ -232,8 +251,9 @@ def get_interview_schedule(application_id: int, db: Session = Depends(get_db)):
 @router.post("/{application_id}/final-decision")
 def set_final_decision(
     application_id: int,
-    payload: dict,
-    db: Session = Depends(get_db)
+    payload: FinalDecisionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.HR))
 ):
     """
     HR sets the final recruitment decision (Selected / Rejected / On Hold).
@@ -245,12 +265,9 @@ def set_final_decision(
             detail="Application not found."
         )
 
-    decision = payload.get("decision")
-    if not decision:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Decision field is required."
-        )
+    decision = payload.decision.strip()
+    if decision not in {"Selected", "Rejected", "On Hold"}:
+        raise HTTPException(status_code=400, detail="Decision must be Selected, Rejected, or On Hold.")
 
     app.final_decision = decision
     app.stage = decision

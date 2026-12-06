@@ -22,6 +22,15 @@ class UserLogin(BaseModel):
     password: str
     role: Optional[str] = None
 
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    password: str
+
 class UserResponse(BaseModel):
     id: int
     name: str
@@ -68,7 +77,7 @@ class JobResponse(JobCreate):
 
 class ApplicationCreate(BaseModel):
     job_id: int
-    candidate_id: int
+    candidate_id: Optional[int] = None
     identity_match_score: Optional[float] = None
     identity_match_status: Optional[str] = None
     identity_discrepancies: Optional[Any] = None
@@ -156,3 +165,7 @@ class SecurityEventCreate(BaseModel):
     event_type: str
     details: Optional[str] = None
     severity: Optional[str] = "info"
+
+
+class FinalDecisionRequest(BaseModel):
+    decision: str

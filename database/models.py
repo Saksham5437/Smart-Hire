@@ -42,6 +42,8 @@ class User(Base):
     name = Column(String(120), nullable=False)
     email = Column(String(150), unique=True, index=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
+    password_reset_token_hash = Column(String(64), nullable=True)
+    password_reset_expires_at = Column(DateTime, nullable=True)
     role = Column(Enum(UserRole), default=UserRole.CANDIDATE, nullable=False)
     phone = Column(String(30), nullable=True)
     location = Column(String(180), nullable=True)
@@ -91,6 +93,9 @@ class Application(Base):
     eligibility = Column(Enum(EligibilityStatus), default=EligibilityStatus.UNDER_REVIEW)
     stage = Column(Enum(ApplicationStage), default=ApplicationStage.APPLIED)
     ai_interview_score = Column(Float, nullable=True)
+    identity_match_score = Column(Float, nullable=True)
+    identity_match_status = Column(String(50), nullable=True)
+    identity_discrepancies = Column(JSON, nullable=True)
     final_decision = Column(String(50), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 

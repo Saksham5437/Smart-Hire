@@ -3,7 +3,8 @@ from sqlalchemy.orm import Session
 from typing import Optional, Dict, Any
 
 from ..db import get_db
-from ..models import Application, ApplicationStage, EligibilityStatus, User
+from ..models import Application, ApplicationStage, EligibilityStatus, User, UserRole
+from ..dependencies import get_current_user, require_role
 from ..services.ai_service import (
     screen_resume, parse_resume_data, extract_text_from_file_bytes,
     verify_identity_consistency
@@ -16,7 +17,8 @@ router = APIRouter(prefix="/api/applications", tags=["Screening"])
 async def parse_resume_for_autofill(
     file: UploadFile = File(...),
     candidate_id: Optional[int] = None,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     Instantly extracts candidate info from uploaded resume and automatically performs
@@ -39,7 +41,7 @@ async def parse_resume_for_autofill(
     
     # Check if candidate_id provided to run real-time account-resume consistency check
     verification_result = None
-    if candidate_id:
+    if candidate_id and (current_user.role == UserRole.HR or candidate_id == current_user.id):
         user = db.query(User).filter(User.id == candidate_id).first()
         if user:
             account_data = {
@@ -68,7 +70,8 @@ async def verify_resume_identity(
     account_skills: Optional[str] = Form(None),
     account_phone: Optional[str] = Form(None),
     account_education: Optional[str] = Form(None),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     On-demand Identity Integrity Verification:
@@ -80,7 +83,7 @@ async def verify_resume_identity(
 
     # Resolve account data from DB or provided form fields
     account_data = {}
-    if candidate_id:
+    if candidate_id and (current_user.role == UserRole.HR or candidate_id == current_user.id):
         user = db.query(User).filter(User.id == candidate_id).first()
         if user:
             account_data = {
@@ -117,7 +120,8 @@ async def run_resume_screening(
     application_id: int,
     file: Optional[UploadFile] = File(None),
     justification_note: Optional[str] = Form(None),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """
     Executes automated AI resume screening for a specific application.
@@ -131,6 +135,8 @@ async def run_resume_screening(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Application #{application_id} not found."
         )
+    if current_user.role == UserRole.CANDIDATE and app.candidate_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You cannot screen this application.")
 
     resume_text_content = ""
     parsed_data = None
@@ -188,6 +194,10 @@ async def run_resume_screening(
     # Persist results to the specific application record
     app.screening_score = screening_result["score"]
     app.eligibility = screening_result["eligibility"]
+    # A failed resume screen invalidates any previous interview score. The
+    # candidate must pass screening before an AI interview can be started.
+    if app.eligibility == EligibilityStatus.NOT_ELIGIBLE:
+        app.ai_interview_score = None
     app.stage = ApplicationStage.SCREENING
 
     db.commit()
@@ -208,7 +218,7 @@ async def run_resume_screening(
 
 
 @router.get("/{application_id}/screening")
-def get_screening_results(application_id: int, db: Session = Depends(get_db)):
+def get_screening_results(application_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     """
     Retrieves the screening scorecard for an exact application.
     """
@@ -218,6 +228,8 @@ def get_screening_results(application_id: int, db: Session = Depends(get_db)):
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Application #{application_id} not found."
         )
+    if current_user.role == UserRole.CANDIDATE and app.candidate_id != current_user.id:
+        raise HTTPException(status_code=403, detail="You cannot access these screening results.")
 
     return {
         "application_id": app.id,
@@ -233,7 +245,8 @@ def get_screening_results(application_id: int, db: Session = Depends(get_db)):
 def update_application_eligibility(
     application_id: int,
     payload: Dict[str, Any],
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(UserRole.HR))
 ):
     """
     Allows HR to override or reconcile the eligibility triage verdict

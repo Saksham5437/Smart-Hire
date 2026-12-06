@@ -53,7 +53,10 @@ function HRDashboard() {
   ).length;
 
   const handleSignOut = () => {
-    localStorage.clear();
+    localStorage.removeItem("smarthire_token");
+    localStorage.removeItem("smarthire_user");
+    localStorage.removeItem("token");
+    localStorage.removeItem("user");
     navigate("/");
   };
 

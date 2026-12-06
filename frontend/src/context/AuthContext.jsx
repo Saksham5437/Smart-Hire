@@ -17,8 +17,16 @@ export const AuthProvider = ({ children }) => {
   const logout = () => {
     localStorage.removeItem('user');
     localStorage.removeItem('token');
+    localStorage.removeItem('smarthire_user');
+    localStorage.removeItem('smarthire_token');
     setUser(null);
   };
+
+  useEffect(() => {
+    const expire = () => logout();
+    window.addEventListener('smarthire:session-expired', expire);
+    return () => window.removeEventListener('smarthire:session-expired', expire);
+  }, []);
 
   return (
     <AuthContext.Provider value={{ user, login, logout }}>

@@ -4,6 +4,7 @@ import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 
 import "./index.css";
 import App from "./App.jsx";
+import { AuthProvider } from "./context/AuthContext.jsx";
 
 // Candidate Portal Pages
 import CandidateLogin from "./pages/candidate/Login.jsx";
@@ -30,6 +31,8 @@ import InterviewResults from "./pages/hr/InterviewResults.jsx";
 import SecurityReports from "./pages/hr/SecurityReports.jsx";
 import ScheduleInterview from "./pages/hr/ScheduleInterview.jsx";
 import FinalDecision from "./pages/hr/FinalDecision.jsx";
+import ForgotPassword from "./pages/ForgotPassword.jsx";
+import ResetPassword from "./pages/ResetPassword.jsx";
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -44,13 +47,16 @@ function ScrollToTop() {
 createRoot(document.getElementById("root")).render(
   <StrictMode>
     <BrowserRouter>
-      <ScrollToTop />
-      <Routes>
+      <AuthProvider>
+        <ScrollToTop />
+        <Routes>
         {/* Landing Page */}
         <Route path="/" element={<App />} />
 
         {/* General Login */}
         <Route path="/login" element={<CandidateLogin />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/reset-password" element={<ResetPassword />} />
 
         {/* Candidate Portal */}
         <Route path="/candidate/login" element={<CandidateLogin />} />
@@ -90,7 +96,8 @@ createRoot(document.getElementById("root")).render(
         <Route path="/hr/candidates/:candidateId/security-reports" element={<SecurityReports />} />
         <Route path="/hr/candidates/:candidateId/schedule-interview" element={<ScheduleInterview />} />
         <Route path="/hr/candidates/:candidateId/final-decision" element={<FinalDecision />} />
-      </Routes>
+        </Routes>
+      </AuthProvider>
     </BrowserRouter>
   </StrictMode>
 );

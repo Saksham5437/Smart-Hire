@@ -197,12 +197,12 @@ function ScheduleInterview() {
             <div className="flex gap-4">
               <div className="rounded-lg bg-white border border-gray-200 px-5 py-3 text-center">
                 <p className="text-xs text-gray-500">Screening Score</p>
-                <p className="text-xl font-semibold text-black">{app?.screening_score || 85}%</p>
+                <p className="text-xl font-semibold text-black">{app?.screening_score ?? 0}%</p>
               </div>
 
               <div className="rounded-lg bg-white border border-gray-200 px-5 py-3 text-center">
                 <p className="text-xs text-gray-500">AI Interview</p>
-                <p className="text-xl font-semibold text-black">{app?.ai_interview_score || 88} / 100</p>
+                <p className="text-xl font-semibold text-black">{app?.ai_interview_score != null ? `${app.ai_interview_score} / 100` : "Not Taken"}</p>
               </div>
             </div>
           </div>

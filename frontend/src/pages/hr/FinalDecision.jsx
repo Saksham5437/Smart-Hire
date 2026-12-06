@@ -159,27 +159,27 @@ function FinalDecision() {
             <div className="rounded-lg bg-white border border-gray-200 p-5 text-center shadow-sm">
               <p className="text-xs text-gray-500 uppercase font-semibold">AI Resume Screening</p>
               <p className="text-3xl font-semibold text-black mt-2">
-                {app?.screening_score != null ? `${app.screening_score}%` : "85%"}
+                {app?.screening_score != null ? `${app.screening_score}%` : "Not Scored"}
               </p>
               <span className="text-xs text-gray-500 mt-1 inline-block">
-                {app?.eligibility || "Eligible"}
+                {app?.eligibility || "Not Evaluated"}
               </span>
             </div>
 
             <div className="rounded-lg bg-white border border-gray-200 p-5 text-center shadow-sm">
               <p className="text-xs text-gray-500 uppercase font-semibold">AI Interview Evaluation</p>
               <p className="text-3xl font-semibold text-black mt-2">
-                {app?.ai_interview_score != null ? `${app.ai_interview_score}` : "88"} <span className="text-base text-gray-400">/ 100</span>
+                {app?.ai_interview_score != null ? `${app.ai_interview_score} / 100` : "Not Taken"}
               </p>
               <span className="text-xs text-gray-500 mt-1 inline-block">
-                Technical Score
+                {app?.eligibility === "Not Eligible" ? "Locked after failed resume screening" : "Technical Score"}
               </span>
             </div>
 
             <div className="rounded-lg bg-white border border-gray-200 p-5 text-center shadow-sm">
               <p className="text-xs text-gray-500 uppercase font-semibold">Identity Integrity</p>
               <p className="text-3xl font-semibold text-black mt-2">
-                {app?.identity_match_score != null ? `${app.identity_match_score}%` : "100%"}
+                {app?.identity_match_score != null ? `${app.identity_match_score}%` : "Not Checked"}
               </p>
               <span
                 className={`text-xs mt-1 inline-block font-semibold px-2 py-0.5 rounded-full ${
@@ -190,7 +190,7 @@ function FinalDecision() {
                     : "bg-emerald-100 text-emerald-800"
                 }`}
               >
-                {app?.identity_match_status || "Verified"}
+                {app?.identity_match_status || "Not Checked"}
               </span>
             </div>
 

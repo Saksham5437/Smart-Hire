@@ -2,6 +2,7 @@ import io
 import re
 import zipfile
 import xml.etree.ElementTree as ET
+from difflib import SequenceMatcher
 from typing import List, Dict, Any
 
 try:
@@ -655,7 +656,7 @@ def _try_llm_evaluation(question_text: str, answer_text: str) -> Optional[Dict[s
 Question: {question_text}
 Candidate Response: {answer_text}
 
-Provide strict evaluation. If the candidate gives non-answers, gibberish, filler words, or says "can you hear me", score 0-10%.
+Provide strict, question-specific evaluation. First identify the concepts the question asks for, then judge whether the answer addresses those concepts. Do not reward keyword stuffing, generic technical buzzwords, or unrelated detail. If the candidate gives non-answers, gibberish, filler words, or says "can you hear me", score 0-10%.
 Return strictly valid JSON with this format:
 {{
   "relevance": float (0-100),
@@ -675,13 +676,19 @@ Return strictly valid JSON with this format:
                 res_body = json.loads(response.read().decode("utf-8"))
                 text_content = res_body["candidates"][0]["content"]["parts"][0]["text"]
                 data = json.loads(text_content)
+                relevance = max(0.0, min(100.0, float(data.get("relevance", 0))))
+                correctness = max(0.0, min(100.0, float(data.get("correctness", 0))))
+                completeness = max(0.0, min(100.0, float(data.get("completeness", 0))))
+                skill_alignment = max(0.0, min(100.0, float(data.get("skill_alignment", 0))))
                 return {
-                    "relevance": round(float(data.get("relevance", 0)), 1),
-                    "correctness": round(float(data.get("correctness", 0)), 1),
-                    "completeness": round(float(data.get("completeness", 0)), 1),
-                    "skill_alignment": round(float(data.get("skill_alignment", 0)), 1),
-                    "overall": round(float(data.get("overall", 0)), 1),
-                    "feedback": data.get("feedback", "AI evaluation completed.")
+                    "relevance": round(relevance, 1),
+                    "correctness": round(correctness, 1),
+                    "completeness": round(completeness, 1),
+                    "skill_alignment": round(skill_alignment, 1),
+                    "overall": round(relevance * 0.35 + correctness * 0.30 + completeness * 0.20 + skill_alignment * 0.15, 1),
+                    "feedback": str(data.get("feedback", "AI evaluation completed."))[:500],
+                    "evaluation_method": "llm",
+                    "relevance_confidence": round(relevance, 1),
                 }
         except Exception as e:
             print(f"Gemini evaluation fallback: {e}")
@@ -698,13 +705,32 @@ def evaluate_candidate_answer(question_text: str, answer_text: str) -> Dict[str,
     - Correctness of concepts and depth of practical implementation
     - Structural completeness & skill alignment
     """
-    # 1. Attempt LLM Evaluation if key configured
+    # Guard empty/default submissions before any optional LLM call. This makes
+    # a missing answer zero even when an external evaluator is configured.
+    raw_text = (answer_text or "").strip()
+    normalized_answer = re.sub(r"[^a-zA-Z0-9#\s]", "", raw_text.lower()).strip()
+    non_answer_phrases = {
+        "", "no answer provided", "no response provided", "no response recorded",
+        "no answer", "no response", "# no code submitted", "write your solution below",
+    }
+    if normalized_answer in non_answer_phrases:
+        return {
+            "relevance": 0.0,
+            "correctness": 0.0,
+            "completeness": 0.0,
+            "skill_alignment": 0.0,
+            "overall": 0.0,
+            "feedback": "No answer was submitted for this question. All scoring dimensions are 0%.",
+            "evaluation_method": "non_answer_guard",
+            "relevance_confidence": 100.0,
+        }
+
+    # 1. Attempt LLM Evaluation if key configured for substantive answers.
     llm_res = _try_llm_evaluation(question_text, answer_text)
     if llm_res:
         return llm_res
 
     # 2. Local Semantic & Technical Analysis Engine
-    raw_text = (answer_text or "").strip()
     clean_text = re.sub(r"[^a-zA-Z0-9\s]", " ", raw_text.lower())
     words = [w for w in clean_text.split() if w]
     word_count = len(words)
@@ -732,10 +758,21 @@ def evaluate_candidate_answer(question_text: str, answer_text: str) -> Dict[str,
     q_clean = re.sub(r"[^a-zA-Z0-9\s]", " ", question_text.lower())
     q_words = set(w for w in q_clean.split() if len(w) > 2 and w not in GREETING_OR_FILLER_WORDS and w not in STOP_WORDS)
 
-    # Matched technical keywords from vocabulary and question
+    # Matched technical keywords from vocabulary and question. Matching is
+    # token-based rather than raw substring matching to avoid rewarding words
+    # that only happen to contain a technical term.
     meaningful_candidate_words = set(w for w in unique_words if w not in STOP_WORDS and w not in GREETING_OR_FILLER_WORDS)
     matched_tech = [w for w in meaningful_candidate_words if w in TECHNICAL_INDICATORS or w in KNOWN_TECH_SKILLS]
     question_overlap = [w for w in meaningful_candidate_words if w in q_words]
+
+    # Compare the answer to the question's meaningful vocabulary. This is a
+    # stronger relevance signal than simply counting technical words.
+    overlap_ratio = len(question_overlap) / max(len(q_words), 1)
+    question_similarity = SequenceMatcher(None, clean_text, q_clean).ratio()
+    has_explanation = any(token in unique_words for token in {
+        "because", "therefore", "however", "tradeoff", "tradeoffs", "example",
+        "first", "then", "finally", "measure", "test", "monitor"
+    })
 
     # --- CRITICAL FILTER 1: Gibberish / Repeated Mic Test / Audio Check Detection ---
     is_filler_heavy = filler_ratio >= 0.50
@@ -775,11 +812,13 @@ def evaluate_candidate_answer(question_text: str, answer_text: str) -> Dict[str,
 
     # --- TECHNICAL SCORING MATRIX ---
     # 1. Relevance: Overlap with question domain + presence of relevant concepts
-    rel_score = 30.0 + min(len(question_overlap) * 20.0, 40.0) + min(len(matched_tech) * 10.0, 35.0)
+    rel_score = 20.0 + min(overlap_ratio * 70.0, 55.0) + min(question_similarity * 25.0, 20.0) + (5.0 if has_explanation else 0.0)
     relevance = min(round(rel_score, 1), 98.0)
 
-    # 2. Correctness: Domain terminology accuracy + lexical diversity
-    corr_score = 35.0 + (25.0 if len(matched_tech) >= 1 else 0) + (25.0 if len(matched_tech) >= 3 else 0) + (15.0 if diversity_ratio > 0.55 else 0)
+    # 2. Correctness proxy: concept coverage, coherent explanation signals,
+    # and low repetition. Without an external model this is explicitly a
+    # confidence-weighted estimate, never a claim of formal fact checking.
+    corr_score = 25.0 + min(len(matched_tech) * 12.0, 36.0) + (20.0 if has_explanation else 0.0) + (14.0 if diversity_ratio > 0.55 else 0.0)
     correctness = min(round(corr_score, 1), 96.0)
 
     # 3. Completeness: Substantive length + variety of explanations
@@ -790,7 +829,7 @@ def evaluate_candidate_answer(question_text: str, answer_text: str) -> Dict[str,
     skill_score = 25.0 + min(len(matched_tech) * 18.0, 60.0) + (12.0 if any(w in unique_words for w in ["production", "scale", "pipeline", "database", "api", "architecture"]) else 0)
     skill_alignment = min(round(skill_score, 1), 98.0)
 
-    overall = round((relevance + correctness + completeness + skill_alignment) / 4.0, 1)
+    overall = round((relevance * 0.35 + correctness * 0.30 + completeness * 0.20 + skill_alignment * 0.15), 1)
 
     # Formulate precise constructive feedback
     if overall >= 80.0:
@@ -809,4 +848,6 @@ def evaluate_candidate_answer(question_text: str, answer_text: str) -> Dict[str,
         "skill_alignment": round(skill_alignment, 1),
         "overall": overall,
         "feedback": feedback,
+        "evaluation_method": "heuristic" if not llm_res else "llm",
+        "relevance_confidence": round(min(98.0, 45.0 + overlap_ratio * 55.0), 1),
     }

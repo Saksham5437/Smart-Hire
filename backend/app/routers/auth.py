@@ -1,10 +1,15 @@
 import re
+import os
+import secrets
+from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from ..db import get_db
 from ..models import User, UserRole
-from ..schemas import UserRegister, UserLogin, TokenResponse, UserResponse
-from ..security import hash_password, verify_password, create_access_token
+from ..schemas import UserRegister, UserLogin, TokenResponse, UserResponse, ForgotPasswordRequest, ResetPasswordRequest
+from ..security import hash_password, verify_password, create_access_token, hash_reset_token
+from ..email_service import send_password_reset_email
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
@@ -57,6 +62,13 @@ def validate_password_rules(password: str, name: str = "", email: str = "") -> N
 
 @router.post("/register", response_model=TokenResponse)
 def register(user_in: UserRegister, db: Session = Depends(get_db)):
+    clean_name = user_in.name.strip()
+    if not clean_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Full name is required."
+        )
+
     clean_email = user_in.email.strip().lower()
     existing = db.query(User).filter(User.email.ilike(clean_email)).first()
     if existing:
@@ -66,7 +78,7 @@ def register(user_in: UserRegister, db: Session = Depends(get_db)):
         )
 
     # Validate password rules
-    validate_password_rules(user_in.password, user_in.name, clean_email)
+    validate_password_rules(user_in.password, clean_name, clean_email)
 
     clean_phone = None
     if user_in.phone is not None and str(user_in.phone).strip():
@@ -81,7 +93,7 @@ def register(user_in: UserRegister, db: Session = Depends(get_db)):
     role_enum = UserRole.HR if user_in.role.lower() == "hr" else UserRole.CANDIDATE
 
     user = User(
-        name=user_in.name.strip(),
+        name=clean_name,
         email=clean_email,
         password_hash=hash_password(user_in.password),
         role=role_enum,
@@ -96,7 +108,14 @@ def register(user_in: UserRegister, db: Session = Depends(get_db)):
         designation=user_in.designation
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email already taken."
+        )
     db.refresh(user)
 
     token = create_access_token({"sub": str(user.id), "role": user.role.value})
@@ -104,7 +123,7 @@ def register(user_in: UserRegister, db: Session = Depends(get_db)):
 
 @router.post("/login", response_model=TokenResponse)
 def login(creds: UserLogin, db: Session = Depends(get_db)):
-    user = db.query(User).filter(User.email == creds.email).first()
+    user = db.query(User).filter(User.email == str(creds.email).strip().lower()).first()
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -133,3 +152,42 @@ def login(creds: UserLogin, db: Session = Depends(get_db)):
 
     token = create_access_token({"sub": str(user.id), "role": user.role.value})
     return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@router.post("/forgot-password")
+def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    # Always return the same response so the endpoint cannot be used to discover accounts.
+    user = db.query(User).filter(User.email == str(payload.email).strip().lower()).first()
+    if user:
+        raw_token = secrets.token_urlsafe(48)
+        user.password_reset_token_hash = hash_reset_token(raw_token)
+        user.password_reset_expires_at = datetime.utcnow() + timedelta(minutes=30)
+        db.commit()
+
+        frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+        reset_url = f"{frontend_url}/reset-password?token={raw_token}"
+        try:
+            delivered = send_password_reset_email(user.email, reset_url)
+        except Exception:
+            delivered = False
+        if not delivered and os.getenv("APP_ENV", "development") != "development":
+            raise HTTPException(status_code=503, detail="Email delivery is temporarily unavailable.")
+        if not delivered:
+            print(f"[DEV] Password reset link for {user.email}: {reset_url}")
+
+    return {"message": "If an account exists for that email, a password reset link has been sent."}
+
+
+@router.post("/reset-password")
+def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
+    token_hash = hash_reset_token(payload.token)
+    user = db.query(User).filter(User.password_reset_token_hash == token_hash).first()
+    if not user or not user.password_reset_expires_at or user.password_reset_expires_at < datetime.utcnow():
+        raise HTTPException(status_code=400, detail="This password reset link is invalid or has expired.")
+
+    validate_password_rules(payload.password, user.name, user.email)
+    user.password_hash = hash_password(payload.password)
+    user.password_reset_token_hash = None
+    user.password_reset_expires_at = None
+    db.commit()
+    return {"message": "Password reset successfully. You can now sign in."}

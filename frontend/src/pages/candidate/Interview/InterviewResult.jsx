@@ -43,7 +43,7 @@ function InterviewResult() {
     );
   }
 
-  const overallScore = app?.ai_interview_score != null ? app.ai_interview_score : 85.0;
+  const overallScore = app?.ai_interview_score ?? 0;
 
   return (
     <div className="min-h-screen bg-white text-[#111111]">
@@ -129,7 +129,7 @@ function InterviewResult() {
                     </h3>
                   </div>
                   <span className="rounded-full bg-black text-white px-3 py-1 text-xs font-semibold shrink-0">
-                    {item.overall || 85}%
+                    {item.overall ?? 0}%
                   </span>
                 </div>
 
@@ -149,19 +149,19 @@ function InterviewResult() {
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   <div className="rounded-lg bg-neutral-50 p-3 border border-neutral-100">
                     <p className="text-neutral-400">Relevance</p>
-                    <p className="text-sm font-semibold text-black mt-1">{item.relevance || 85}%</p>
+                    <p className="text-sm font-semibold text-black mt-1">{item.relevance ?? 0}%</p>
                   </div>
                   <div className="rounded-lg bg-neutral-50 p-3 border border-neutral-100">
                     <p className="text-neutral-400">Correctness</p>
-                    <p className="text-sm font-semibold text-black mt-1">{item.correctness || 85}%</p>
+                    <p className="text-sm font-semibold text-black mt-1">{item.correctness ?? 0}%</p>
                   </div>
                   <div className="rounded-lg bg-neutral-50 p-3 border border-neutral-100">
                     <p className="text-neutral-400">Completeness</p>
-                    <p className="text-sm font-semibold text-black mt-1">{item.completeness || 85}%</p>
+                    <p className="text-sm font-semibold text-black mt-1">{item.completeness ?? 0}%</p>
                   </div>
                   <div className="rounded-lg bg-neutral-50 p-3 border border-neutral-100">
                     <p className="text-neutral-400">Skill Alignment</p>
-                    <p className="text-sm font-semibold text-black mt-1">{item.skill_alignment || 85}%</p>
+                    <p className="text-sm font-semibold text-black mt-1">{item.skill_alignment ?? 0}%</p>
                   </div>
                 </div>
 

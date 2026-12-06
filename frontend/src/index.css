@@ -63,3 +63,21 @@ nav {
 #features .reveal:nth-child(4) {
   transition-delay: 300ms;
 }
+ .ai-face {
+  position: relative;
+  width: 112px;
+  height: 112px;
+  border-radius: 42% 42% 46% 46%;
+  background: radial-gradient(circle at 35% 25%, #67e8f9, #2563eb 46%, #312e81 100%);
+  box-shadow: 0 0 30px rgba(34, 211, 238, .28), inset 0 -12px 22px rgba(15, 23, 42, .55);
+  animation: ai-float 3s ease-in-out infinite;
+}
+.ai-face-glow { position: absolute; inset: 10px; border: 1px solid rgba(255,255,255,.25); border-radius: inherit; }
+.ai-eye { position: absolute; top: 39px; width: 12px; height: 18px; border-radius: 999px; background: #ecfeff; box-shadow: 0 0 10px #cffafe; }
+.ai-eye-left { left: 31px; }
+.ai-eye-right { right: 31px; }
+.ai-mouth { position: absolute; left: 42px; top: 69px; width: 28px; height: 12px; border-bottom: 3px solid #ecfeff; border-radius: 0 0 999px 999px; }
+.ai-face-listening { box-shadow: 0 0 42px rgba(52, 211, 153, .55), inset 0 -12px 22px rgba(15, 23, 42, .55); }
+.ai-face-listening .ai-mouth { animation: ai-talk .32s ease-in-out infinite alternate; }
+@keyframes ai-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@keyframes ai-talk { from { height: 6px; } to { height: 18px; } }
