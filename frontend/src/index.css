@@ -79,5 +79,7 @@ nav {
 .ai-mouth { position: absolute; left: 42px; top: 69px; width: 28px; height: 12px; border-bottom: 3px solid #ecfeff; border-radius: 0 0 999px 999px; }
 .ai-face-listening { box-shadow: 0 0 42px rgba(52, 211, 153, .55), inset 0 -12px 22px rgba(15, 23, 42, .55); }
 .ai-face-listening .ai-mouth { animation: ai-talk .32s ease-in-out infinite alternate; }
+.ai-face-speaking { box-shadow: 0 0 46px rgba(34, 211, 238, .75), inset 0 -12px 22px rgba(15, 23, 42, .55); }
+.ai-face-speaking .ai-mouth { animation: ai-talk .22s ease-in-out infinite alternate; }
 @keyframes ai-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
 @keyframes ai-talk { from { height: 6px; } to { height: 18px; } }

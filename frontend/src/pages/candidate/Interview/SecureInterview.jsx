@@ -1,8 +1,11 @@
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { useState, useEffect, useRef, useCallback } from "react";
+import { Volume2, VolumeX } from "lucide-react";
 import API from "../../../services/api";
 import { useSpeechToText } from "../../../hooks/useSpeechToText";
-import { SPEECH_LANGUAGE_OPTIONS } from "../../../utils/speechToText";
+import { useTextToSpeech } from "../../../hooks/useTextToSpeech";
+import { SPEECH_LANGUAGE_OPTIONS, resolveSpeechLang } from "../../../utils/speechToText";
+import { prepareQuestionSpeechText } from "../../../utils/textToSpeech";
 
 const DEFAULT_QUESTIONS = [
   // 4 Theoretical Questions (2 Mins / 120s each)
@@ -109,25 +112,71 @@ const DEFAULT_QUESTIONS = [
   },
 ];
 
-function AIAssistantFace({ isListening, questionNumber }) {
+function AIAssistantFace({ isListening, isSpeaking, ttsSupported, onSpeakToggle, questionNumber }) {
   return (
     <div className="rounded-2xl border border-cyan-900/60 bg-gradient-to-br from-cyan-950/70 via-[#141414] to-violet-950/60 p-4 shadow-xl">
       <div className="flex items-center justify-between mb-3">
         <div>
           <p className="text-xs font-semibold text-cyan-200">AI Interviewer</p>
-          <p className="text-[10px] text-neutral-500">Listening and evaluating Q{questionNumber}</p>
+          <p className="text-[10px] text-neutral-500">
+            {isSpeaking ? `Speaking Question ${questionNumber}...` : `Listening and evaluating Q${questionNumber}`}
+          </p>
         </div>
-        <span className={`h-2 w-2 rounded-full ${isListening ? "bg-emerald-400 animate-pulse" : "bg-cyan-400"}`} />
+        <div className="flex items-center gap-2">
+          {ttsSupported && (
+            <button
+              type="button"
+              data-speech-control="true"
+              onClick={onSpeakToggle}
+              title={isSpeaking ? "Stop AI voice" : "Speak question aloud"}
+              aria-label={isSpeaking ? "Stop AI voice" : "Speak question aloud"}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-full border transition cursor-pointer ${
+                isSpeaking
+                  ? "border-cyan-400 bg-cyan-500/20 text-cyan-200 shadow-[0_0_16px_rgba(34,211,238,0.4)] animate-pulse"
+                  : "border-cyan-800/70 bg-neutral-900/80 text-cyan-300 hover:border-cyan-400 hover:bg-cyan-950/60 hover:text-white"
+              }`}
+            >
+              {isSpeaking ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
+          )}
+          <span
+            className={`h-2 w-2 rounded-full ${
+              isSpeaking ? "bg-cyan-400 animate-ping" : isListening ? "bg-emerald-400 animate-pulse" : "bg-cyan-400"
+            }`}
+          />
+        </div>
       </div>
-      <div className={`ai-face mx-auto ${isListening ? "ai-face-listening" : ""}`} aria-label="Animated AI interviewer avatar">
+      <div
+        className={`ai-face mx-auto ${
+          isSpeaking ? "ai-face-speaking" : isListening ? "ai-face-listening" : ""
+        }`}
+        aria-label="Animated AI interviewer avatar"
+      >
         <div className="ai-face-glow" />
         <div className="ai-eye ai-eye-left" />
         <div className="ai-eye ai-eye-right" />
         <div className="ai-mouth" />
       </div>
-      <p className="mt-3 text-center text-[11px] text-cyan-100/70">
-        {isListening ? "I’m listening… speak naturally." : "Ready for your answer."}
-      </p>
+      <div className="mt-3 flex flex-col items-center gap-1.5">
+        <p className="text-center text-[11px] text-cyan-100/70">
+          {isSpeaking
+            ? "Speaking question aloud…"
+            : isListening
+            ? "I’m listening… speak naturally."
+            : "Ready for your answer."}
+        </p>
+        {ttsSupported && (
+          <button
+            type="button"
+            data-speech-control="true"
+            onClick={onSpeakToggle}
+            className="inline-flex items-center gap-1.5 rounded-full border border-cyan-800/60 bg-neutral-900/70 px-3 py-1 text-[11px] font-medium text-cyan-200 hover:border-cyan-400 hover:text-white transition cursor-pointer"
+          >
+            {isSpeaking ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+            <span>{isSpeaking ? "Stop Voice" : "Read Question Aloud"}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 }
@@ -158,6 +207,8 @@ function SecureInterview() {
   const starterAnswerRef = useRef("");
   const manualPausedRef = useRef(false);
   const isSpeechListeningRef = useRef(false);
+  const resumeAfterTtsRef = useRef(false);
+  const isTtsSpeakingRef = useRef(false);
 
   const handleSpeechTextUpdate = useCallback((nextText) => {
     currentAnswerRef.current = nextText;
@@ -173,6 +224,30 @@ function SecureInterview() {
     resetForNewQuestion,
   } = speech;
   isSpeechListeningRef.current = isSpeechListening;
+
+  const handleTtsStart = useCallback(() => {
+    if (isSpeechListeningRef.current) {
+      resumeAfterTtsRef.current = true;
+      stopAndCommitSpeech();
+    } else {
+      resumeAfterTtsRef.current = false;
+    }
+  }, [stopAndCommitSpeech]);
+
+  const handleTtsEnd = useCallback(() => {
+    if (resumeAfterTtsRef.current && !manualPausedRef.current) {
+      resumeAfterTtsRef.current = false;
+      const activeQs = questionsRef.current.length > 0 ? questionsRef.current : DEFAULT_QUESTIONS;
+      const q = activeQs[currentIndexRef.current] || activeQs[0];
+      if (q?.type !== "programming") {
+        startSpeech(currentAnswerRef.current, { auto: true });
+      }
+    }
+  }, [startSpeech]);
+
+  const tts = useTextToSpeech({ onStart: handleTtsStart, onEnd: handleTtsEnd });
+  const { isSpeaking: isTtsSpeaking, stop: stopTts } = tts;
+  isTtsSpeakingRef.current = isTtsSpeaking;
 
   useEffect(() => {
     currentAnswerRef.current = currentAnswer;
@@ -334,6 +409,8 @@ function SecureInterview() {
     const initialTime = currentQ.time_limit || (currentQ.type === "programming" ? 300 : 120);
     setTimeLeft(initialTime);
     manualPausedRef.current = false;
+    resumeAfterTtsRef.current = false;
+    stopTts();
 
     if (currentQ.type === "programming") {
       const starterCode = currentQ.code_template || "# Write your solution below\n";
@@ -347,7 +424,7 @@ function SecureInterview() {
       setCurrentAnswer("");
       resetForNewQuestion("");
     }
-  }, [currentIndex, questions, resetForNewQuestion]);
+  }, [currentIndex, questions, resetForNewQuestion, stopTts]);
 
   // Auto-start hands-free real-time dictation on theoretical questions
   useEffect(() => {
@@ -357,14 +434,14 @@ function SecureInterview() {
     if (currentQ.type === "programming" || manualPausedRef.current) return;
 
     const autoStartTimer = window.setTimeout(() => {
-      if (!manualPausedRef.current && !isSpeechListeningRef.current) {
+      if (!manualPausedRef.current && !isSpeechListeningRef.current && !isTtsSpeakingRef.current) {
         startSpeech(currentAnswerRef.current, { auto: true });
       }
     }, 80);
 
     const handleFirstInteraction = (event) => {
       if (event?.target?.closest?.("[data-speech-control]")) return;
-      if (!manualPausedRef.current && !isSpeechListeningRef.current) {
+      if (!manualPausedRef.current && !isSpeechListeningRef.current && !isTtsSpeakingRef.current) {
         startSpeech(currentAnswerRef.current, { auto: false });
       }
     };
@@ -381,6 +458,8 @@ function SecureInterview() {
 
   // Execute Next / Submit Transition
   const submitOrAdvance = useCallback(async (forcedAnswer = null) => {
+    resumeAfterTtsRef.current = false;
+    stopTts();
     const dictatedAnswer = isSpeechListeningRef.current ? stopAndCommitSpeech() : null;
 
     const activeQuestions = questionsRef.current.length > 0 ? questionsRef.current : DEFAULT_QUESTIONS;
@@ -433,7 +512,7 @@ function SecureInterview() {
         setSubmitting(false);
       }
     }
-  }, [applicationId, navigate, stopAndCommitSpeech]);
+  }, [applicationId, navigate, stopAndCommitSpeech, stopTts]);
 
   // Question countdown interval timer
   useEffect(() => {
@@ -456,11 +535,32 @@ function SecureInterview() {
   const toggleRecording = () => {
     if (speech.isListening) {
       manualPausedRef.current = true;
+      resumeAfterTtsRef.current = false;
       speech.stopAndCommit();
     } else {
       manualPausedRef.current = false;
+      if (tts.isSpeaking) {
+        resumeAfterTtsRef.current = false;
+        stopTts();
+      }
       speech.start(currentAnswerRef.current, { auto: false });
     }
+  };
+
+  const handleToggleSpeakQuestion = () => {
+    if (tts.isSpeaking) {
+      tts.stop({ notifyEnd: true });
+      return;
+    }
+    const activeQs = questionsRef.current.length > 0 ? questionsRef.current : DEFAULT_QUESTIONS;
+    const idx = currentIndexRef.current;
+    const q = activeQs[idx] || activeQs[0];
+    const spokenText = prepareQuestionSpeechText(q?.question, {
+      questionNumber: idx + 1,
+      isProgramming: q?.type === "programming",
+    });
+    const lang = resolveSpeechLang(speech.language, navigator.language);
+    tts.speak(spokenText, { lang });
   };
 
   const handleAnswerChange = (nextValue) => {
@@ -825,7 +925,13 @@ function SecureInterview() {
 
           {/* Right Proctoring Thumbnail Box */}
           <div className="space-y-4">
-            <AIAssistantFace isListening={speech.isListening} questionNumber={currentIndex + 1} />
+            <AIAssistantFace
+              isListening={speech.isListening}
+              isSpeaking={tts.isSpeaking}
+              ttsSupported={tts.isSupported}
+              onSpeakToggle={handleToggleSpeakQuestion}
+              questionNumber={currentIndex + 1}
+            />
             <div className="rounded-2xl border border-neutral-800 bg-[#141414] p-4 overflow-hidden shadow-xl">
               <div className="flex items-center justify-between mb-3 px-1">
                 <span className="text-xs font-medium text-neutral-400">Live Video Stream</span>
