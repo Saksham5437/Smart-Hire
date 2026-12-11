@@ -1,6 +1,13 @@
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { useState, useEffect, useRef, useCallback } from "react";
 import API from "../../../services/api";
+import { useSpeechToText } from "../../../hooks/useSpeechToText";
+import {
+  createAudioLevelMonitor,
+  getSavedMicDeviceId,
+  listAudioInputDevices,
+  saveMicDeviceId,
+} from "../../../utils/micMonitor";
 
 function SystemCheck() {
   const { applicationId } = useParams();
@@ -10,8 +17,7 @@ function SystemCheck() {
   const canvasRef = useRef(null);
   const streamRef = useRef(null);
   const screenStreamRef = useRef(null);
-  const audioCtxRef = useRef(null);
-  const animFrameRef = useRef(null);
+  const audioMonitorRef = useRef(null);
 
   // Requirement States
   const [cameraActive, setCameraActive] = useState(false);
@@ -22,6 +28,19 @@ function SystemCheck() {
   const [micActive, setMicActive] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [micError, setMicError] = useState("");
+  const [micDevices, setMicDevices] = useState([]);
+  const [selectedMicId, setSelectedMicId] = useState(() => getSavedMicDeviceId());
+  const selectedMicIdRef = useRef(selectedMicId);
+  selectedMicIdRef.current = selectedMicId;
+  const [activeMicLabel, setActiveMicLabel] = useState("");
+  const [audioCtxState, setAudioCtxState] = useState("running");
+  const [micMuted, setMicMuted] = useState(false);
+  const [voiceDetected, setVoiceDetected] = useState(false);
+  const [testTranscript, setTestTranscript] = useState("");
+
+  const speechTest = useSpeechToText({
+    onTextUpdate: useCallback((nextText) => setTestTranscript(nextText), []),
+  });
 
   const [screenShared, setScreenShared] = useState(false);
   const [screenSurfaceType, setScreenSurfaceType] = useState("");
@@ -107,9 +126,33 @@ function SystemCheck() {
   }, [checkNetworkStability]);
 
   // 3. Start Camera and Microphone Stream
-  const initMedia = useCallback(async () => {
+  const initMedia = useCallback(async (overrideMicId) => {
     setCameraError("");
     setMicError("");
+    setVoiceDetected(false);
+
+    if (audioMonitorRef.current) {
+      audioMonitorRef.current.stop();
+      audioMonitorRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+
+    const desiredMicId = typeof overrideMicId === "string" ? overrideMicId : selectedMicIdRef.current;
+    const audioConstraint = desiredMicId
+      ? {
+          deviceId: { exact: desiredMicId },
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        }
+      : {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        };
 
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
@@ -117,14 +160,28 @@ function SystemCheck() {
         return;
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          facingMode: "user",
-        },
-        audio: true,
-      });
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            facingMode: "user",
+          },
+          audio: audioConstraint,
+        });
+      } catch (err) {
+        if (desiredMicId && (err.name === "OverconstrainedError" || err.name === "NotFoundError")) {
+          saveMicDeviceId("");
+          setSelectedMicId("");
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+            audio: true,
+          });
+        } else {
+          throw err;
+        }
+      }
 
       streamRef.current = stream;
 
@@ -141,41 +198,37 @@ function SystemCheck() {
         setCameraError("Camera video feed not accessible.");
       }
 
-      // Handle Audio & Audio Analyzer
+      // Populate available audio input devices once permission is granted
+      const inputs = await listAudioInputDevices();
+      setMicDevices(inputs);
+
+      // Handle Audio & RMS Audio Analyzer
       const audioTracks = stream.getAudioTracks();
       if (audioTracks.length > 0 && audioTracks[0].readyState === "live") {
+        const track = audioTracks[0];
         setMicActive(true);
+        setActiveMicLabel(track.label || "Default Microphone");
+        setMicMuted(Boolean(track.muted));
 
-        try {
-          const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-          if (AudioContextClass) {
-            const audioCtx = new AudioContextClass();
-            audioCtxRef.current = audioCtx;
-            const analyser = audioCtx.createAnalyser();
-            analyser.fftSize = 64;
-            analyser.smoothingTimeConstant = 0.5;
-
-            const source = audioCtx.createMediaStreamSource(stream);
-            source.connect(analyser);
-
-            const pcmData = new Uint8Array(analyser.frequencyBinCount);
-            const updateAudioLevel = () => {
-              if (audioCtx.state === "running") {
-                analyser.getByteFrequencyData(pcmData);
-                let sum = 0;
-                for (let i = 0; i < pcmData.length; i++) {
-                  sum += pcmData[i];
-                }
-                const avg = sum / pcmData.length;
-                setMicLevel(Math.min(100, Math.round((avg / 128) * 100)));
-              }
-              animFrameRef.current = requestAnimationFrame(updateAudioLevel);
-            };
-            updateAudioLevel();
-          }
-        } catch (audioErr) {
-          console.warn("Audio meter setup error:", audioErr);
+        const activeDeviceId = track.getSettings?.().deviceId || "";
+        if (activeDeviceId && !desiredMicId) {
+          selectedMicIdRef.current = activeDeviceId;
+          setSelectedMicId(activeDeviceId);
+          saveMicDeviceId(activeDeviceId);
         }
+
+        track.onmute = () => setMicMuted(true);
+        track.onunmute = () => setMicMuted(false);
+
+        audioMonitorRef.current = createAudioLevelMonitor(stream, {
+          onLevel: (lvl) => {
+            setMicLevel(lvl);
+            if (lvl >= 4) {
+              setVoiceDetected(true);
+            }
+          },
+          onStateChange: (state) => setAudioCtxState(state),
+        });
       } else {
         setMicActive(false);
         setMicError("Microphone track not active.");
@@ -187,8 +240,10 @@ function SystemCheck() {
         setMicError("Microphone permission denied.");
       } else if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
         setCameraError("No webcam or microphone hardware found on this device.");
+        setMicError("No microphone found.");
       } else {
         setCameraError(err.message || "Could not access camera/microphone.");
+        setMicError(err.message || "Could not access microphone.");
       }
       setCameraActive(false);
       setMicActive(false);
@@ -199,11 +254,9 @@ function SystemCheck() {
     initMedia();
 
     return () => {
-      if (animFrameRef.current) {
-        cancelAnimationFrame(animFrameRef.current);
-      }
-      if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
-        audioCtxRef.current.close().catch(() => { });
+      if (audioMonitorRef.current) {
+        audioMonitorRef.current.stop();
+        audioMonitorRef.current = null;
       }
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
@@ -213,6 +266,34 @@ function SystemCheck() {
       }
     };
   }, [initMedia]);
+
+  const handleMicDeviceChange = (nextDeviceId) => {
+    selectedMicIdRef.current = nextDeviceId;
+    setSelectedMicId(nextDeviceId);
+    saveMicDeviceId(nextDeviceId);
+    initMedia(nextDeviceId);
+  };
+
+  const handleToggleSpeechTest = () => {
+    if (speechTest.isListening) {
+      speechTest.stopAndCommit();
+      initMedia(selectedMicIdRef.current);
+    } else {
+      // Release SystemCheck's mic track temporarily if SpeechRecognition is tested so drivers don't conflict
+      if (audioMonitorRef.current) {
+        audioMonitorRef.current.stop();
+        audioMonitorRef.current = null;
+      }
+      if (streamRef.current) {
+        streamRef.current.getAudioTracks().forEach((t) => {
+          t.stop();
+          streamRef.current.removeTrack(t);
+        });
+      }
+      setTestTranscript("");
+      speechTest.start("");
+    }
+  };
 
   // 4. Real-Time Face Detection Loop (Shape Detection API with Canvas Pixel/Contour Analyzer Fallback)
   useEffect(() => {
@@ -694,25 +775,101 @@ function SystemCheck() {
 
             {/* 2. Microphone Check */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 hover:bg-neutral-50/50 transition">
-              <div>
+              <div className="flex-1 min-w-0">
                 <h3 className="text-sm font-semibold text-neutral-900">Microphone & Audio Input</h3>
                 <p className="mt-0.5 text-xs text-neutral-500">
                   Audio input enabled for verbal responses and real-time AI speech transcription.
                 </p>
 
-                {/* Live Mic Volume Level Meter */}
-                {micActive && (
-                  <div className="mt-2 flex items-center gap-2">
-                    <span className="text-2xs font-mono text-neutral-400">Live Input Level:</span>
-                    <div className="w-28 h-2 bg-neutral-100 rounded-full overflow-hidden border border-neutral-200">
-                      <div
-                        className="h-full bg-emerald-500 transition-all duration-75"
-                        style={{ width: `${Math.max(8, micLevel)}%` }}
-                      />
-                    </div>
-                    <span className="text-2xs font-medium text-neutral-500">{micLevel}%</span>
+                {micDevices.length > 0 && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <label htmlFor="mic-device-select" className="text-2xs font-medium text-neutral-500">
+                      Input Device:
+                    </label>
+                    <select
+                      id="mic-device-select"
+                      value={selectedMicId}
+                      onChange={(e) => handleMicDeviceChange(e.target.value)}
+                      className="max-w-xs rounded-md border border-neutral-300 bg-white px-2 py-1 text-xs text-neutral-800 outline-none focus:border-neutral-900"
+                    >
+                      {micDevices.map((dev) => (
+                        <option key={dev.deviceId} value={dev.deviceId}>
+                          {dev.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 )}
+
+                {/* Live Mic Volume Level Meter */}
+                {micActive && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className="text-2xs font-mono text-neutral-400">Live Input Level:</span>
+                    <div className="w-32 h-2 bg-neutral-100 rounded-full overflow-hidden border border-neutral-200">
+                      <div
+                        className={`h-full transition-all duration-75 ${micLevel > 4 ? "bg-emerald-500" : "bg-neutral-300"}`}
+                        style={{ width: `${Math.max(4, micLevel)}%` }}
+                      />
+                    </div>
+                    <span className="text-2xs font-medium text-neutral-600 font-mono">{micLevel}%</span>
+                    {audioCtxState === "suspended" && (
+                      <button
+                        type="button"
+                        onClick={() => audioMonitorRef.current?.resume()}
+                        className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-2xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+                      >
+                        Activate Mic Meter
+                      </button>
+                    )}
+                    {voiceDetected && (
+                      <span className="text-2xs font-semibold text-emerald-700">✓ Voice detected</span>
+                    )}
+                    {!voiceDetected && audioCtxState === "running" && (
+                      <span className="text-2xs text-amber-700">
+                        Speak into {activeMicLabel || "your microphone"} to verify input
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {micMuted && (
+                  <p className="mt-1 text-xs text-amber-700 font-medium">
+                    ⚠️ Selected microphone is currently muted in your OS or hardware switch.
+                  </p>
+                )}
+
+                {speechTest.isSupported && micActive && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleToggleSpeechTest}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium border transition cursor-pointer ${
+                        speechTest.isListening
+                          ? "bg-red-600 text-white border-red-600"
+                          : "bg-neutral-100 text-neutral-800 border-neutral-300 hover:bg-neutral-200"
+                      }`}
+                    >
+                      {speechTest.isListening ? "⏹ Stop Voice Test" : "🎤 Test Voice-to-Text"}
+                    </button>
+                    {speechTest.isListening && (
+                      <span className="text-2xs text-neutral-600">{speechTest.statusMessage || "Listening..."}</span>
+                    )}
+                    {testTranscript && (
+                      <span className="text-xs text-emerald-700 font-medium">
+                        Heard: "{testTranscript}"
+                      </span>
+                    )}
+                  </div>
+                )}
+                {speechTest.speechError && (
+                  <p className="mt-1 text-xs text-red-600 font-medium">{speechTest.speechError}</p>
+                )}
+
+                <p className="mt-1 text-2xs font-medium text-neutral-500">
+                  {typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition)
+                    ? "✓ Real-time Speech-to-Text engine supported by this browser."
+                    : "⚠ Real-time voice dictation requires Chrome or Edge (typed responses remain available)."}
+                </p>
                 {micError && <p className="mt-1 text-xs text-red-600 font-medium">{micError}</p>}
               </div>
 
@@ -868,7 +1025,12 @@ function SystemCheck() {
             disabled={!allRequirementsPass}
             onClick={() => {
               if (!allRequirementsPass) return;
-              // Clean up telemetry streams before transitioning into interview chamber
+              // Clean up telemetry streams & speech test before transitioning into interview chamber
+              speechTest.resetForNewQuestion("");
+              if (audioMonitorRef.current) {
+                audioMonitorRef.current.stop();
+                audioMonitorRef.current = null;
+              }
               if (streamRef.current) {
                 streamRef.current.getTracks().forEach((track) => track.stop());
               }

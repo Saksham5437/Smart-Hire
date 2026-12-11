@@ -1,6 +1,8 @@
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { useState, useEffect, useRef, useCallback } from "react";
 import API from "../../../services/api";
+import { useSpeechToText } from "../../../hooks/useSpeechToText";
+import { SPEECH_LANGUAGE_OPTIONS } from "../../../utils/speechToText";
 
 const DEFAULT_QUESTIONS = [
   // 4 Theoretical Questions (2 Mins / 120s each)
@@ -140,31 +142,37 @@ function SecureInterview() {
   const [answersList, setAnswersList] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [isRecording, setIsRecording] = useState(false);
-  const [recognitionSupported, setRecognitionSupported] = useState(false);
   const [proctoringAlert, setProctoringAlert] = useState("");
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState("");
-  const [interimTranscript, setInterimTranscript] = useState("");
-  const [speechError, setSpeechError] = useState("");
 
   // Countdown timer per question
   const [timeLeft, setTimeLeft] = useState(120);
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);
-  const recognitionRef = useRef(null);
-  const isRecordingRef = useRef(false);
   const currentAnswerRef = useRef("");
   const answersListRef = useRef([]);
   const questionsRef = useRef(DEFAULT_QUESTIONS);
   const currentIndexRef = useRef(0);
   const starterAnswerRef = useRef("");
-  const recognitionRestartTimerRef = useRef(null);
+  const manualPausedRef = useRef(false);
+  const isSpeechListeningRef = useRef(false);
 
-  useEffect(() => {
-    isRecordingRef.current = isRecording;
-  }, [isRecording]);
+  const handleSpeechTextUpdate = useCallback((nextText) => {
+    currentAnswerRef.current = nextText;
+    setCurrentAnswer(nextText);
+  }, []);
+
+  const speech = useSpeechToText({ onTextUpdate: handleSpeechTextUpdate });
+  const {
+    isSupported: isSpeechSupported,
+    isListening: isSpeechListening,
+    start: startSpeech,
+    stopAndCommit: stopAndCommitSpeech,
+    resetForNewQuestion,
+  } = speech;
+  isSpeechListeningRef.current = isSpeechListening;
 
   useEffect(() => {
     currentAnswerRef.current = currentAnswer;
@@ -286,67 +294,6 @@ function SecureInterview() {
 
     requestCameraAccess();
 
-    // Speech recognition setup
-    const SpeechRecognition =
-      window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 3;
-      recognition.lang = navigator.language || "en-US";
-
-      recognition.onresult = (event) => {
-        let finalChunk = "";
-        let interimChunk = "";
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const res = event.results[i];
-          const transcript = res?.[0]?.transcript?.trim() || "";
-          if (res.isFinal) {
-            finalChunk += ` ${transcript}`;
-          } else {
-            interimChunk += ` ${transcript}`;
-          }
-        }
-
-        setInterimTranscript(interimChunk.trim());
-
-        if (finalChunk.trim()) {
-          setCurrentAnswer((prev) => {
-            const cleanPrev = (prev || "").trim();
-            const cleanChunk = finalChunk.trim();
-            if (!cleanChunk || cleanPrev.endsWith(cleanChunk)) return cleanPrev;
-            return cleanPrev ? `${cleanPrev} ${cleanChunk}` : cleanChunk;
-          });
-        }
-      };
-
-      recognition.onerror = (e) => {
-        console.warn("Speech recognition error:", e.error);
-        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-          setSpeechError("Microphone permission was denied. Allow microphone access and try again.");
-          setIsRecording(false);
-        } else if (e.error === "audio-capture") {
-          setSpeechError("No working microphone was found.");
-        }
-      };
-
-      recognition.onend = () => {
-        if (isRecordingRef.current) {
-          window.clearTimeout(recognitionRestartTimerRef.current);
-          recognitionRestartTimerRef.current = window.setTimeout(() => {
-            try { recognition.start(); } catch (e) { /* browser is already restarting */ }
-          }, 120);
-        } else {
-          setInterimTranscript("");
-          setIsRecording(false);
-        }
-      };
-
-      recognitionRef.current = recognition;
-      setRecognitionSupported(true);
-    }
-
     const handleVisibilityChange = () => {
       if (document.hidden) {
         setProctoringAlert("Warning: Tab switch detected! Proctoring event logged.");
@@ -376,10 +323,6 @@ function SecureInterview() {
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-      }
-      window.clearTimeout(recognitionRestartTimerRef.current);
     };
   }, [applicationId, requestCameraAccess]);
 
@@ -390,30 +333,67 @@ function SecureInterview() {
 
     const initialTime = currentQ.time_limit || (currentQ.type === "programming" ? 300 : 120);
     setTimeLeft(initialTime);
+    manualPausedRef.current = false;
 
     if (currentQ.type === "programming") {
       const starterCode = currentQ.code_template || "# Write your solution below\n";
       starterAnswerRef.current = starterCode.trim();
+      currentAnswerRef.current = starterCode;
       setCurrentAnswer(starterCode);
+      resetForNewQuestion(starterCode);
     } else {
       starterAnswerRef.current = "";
+      currentAnswerRef.current = "";
       setCurrentAnswer("");
+      resetForNewQuestion("");
     }
-  }, [currentIndex, questions]);
+  }, [currentIndex, questions, resetForNewQuestion]);
+
+  // Auto-start hands-free real-time dictation on theoretical questions
+  useEffect(() => {
+    if (loading || submitting || !isSpeechSupported) return;
+    const activeQuestions = questions.length > 0 ? questions : DEFAULT_QUESTIONS;
+    const currentQ = activeQuestions[currentIndex] || activeQuestions[0];
+    if (currentQ.type === "programming" || manualPausedRef.current) return;
+
+    const autoStartTimer = window.setTimeout(() => {
+      if (!manualPausedRef.current && !isSpeechListeningRef.current) {
+        startSpeech(currentAnswerRef.current, { auto: true });
+      }
+    }, 80);
+
+    const handleFirstInteraction = (event) => {
+      if (event?.target?.closest?.("[data-speech-control]")) return;
+      if (!manualPausedRef.current && !isSpeechListeningRef.current) {
+        startSpeech(currentAnswerRef.current, { auto: false });
+      }
+    };
+
+    window.addEventListener("pointerdown", handleFirstInteraction, { once: true, passive: true });
+    window.addEventListener("keydown", handleFirstInteraction, { once: true, passive: true });
+
+    return () => {
+      window.clearTimeout(autoStartTimer);
+      window.removeEventListener("pointerdown", handleFirstInteraction);
+      window.removeEventListener("keydown", handleFirstInteraction);
+    };
+  }, [currentIndex, loading, submitting, questions, isSpeechSupported, startSpeech]);
 
   // Execute Next / Submit Transition
   const submitOrAdvance = useCallback(async (forcedAnswer = null) => {
-    if (isRecordingRef.current && recognitionRef.current) {
-      isRecordingRef.current = false;
-      recognitionRef.current.stop();
-      setIsRecording(false);
-    }
+    const dictatedAnswer = isSpeechListeningRef.current ? stopAndCommitSpeech() : null;
 
     const activeQuestions = questionsRef.current.length > 0 ? questionsRef.current : DEFAULT_QUESTIONS;
     const idx = currentIndexRef.current;
     const currentQ = activeQuestions[idx] || activeQuestions[0];
 
-    const rawAnswerText = (forcedAnswer !== null ? forcedAnswer : currentAnswerRef.current).trim();
+    const rawAnswerText = (
+      forcedAnswer !== null
+        ? forcedAnswer
+        : dictatedAnswer !== null
+        ? dictatedAnswer
+        : currentAnswerRef.current
+    ).trim();
     const finalAnswerText = starterAnswerRef.current && rawAnswerText === starterAnswerRef.current
       ? ""
       : rawAnswerText;
@@ -453,7 +433,7 @@ function SecureInterview() {
         setSubmitting(false);
       }
     }
-  }, [applicationId, navigate]);
+  }, [applicationId, navigate, stopAndCommitSpeech]);
 
   // Question countdown interval timer
   useEffect(() => {
@@ -474,21 +454,20 @@ function SecureInterview() {
   }, [currentIndex, loading, submitting, submitOrAdvance]);
 
   const toggleRecording = () => {
-    if (!recognitionRef.current) return;
-    if (isRecording) {
-      isRecordingRef.current = false;
-      recognitionRef.current.stop();
-      setIsRecording(false);
+    if (speech.isListening) {
+      manualPausedRef.current = true;
+      speech.stopAndCommit();
     } else {
-      try {
-          setSpeechError("");
-          setInterimTranscript("");
-        isRecordingRef.current = true;
-        recognitionRef.current.start();
-        setIsRecording(true);
-      } catch (e) {
-        console.error("Speech recognition start error:", e);
-      }
+      manualPausedRef.current = false;
+      speech.start(currentAnswerRef.current, { auto: false });
+    }
+  };
+
+  const handleAnswerChange = (nextValue) => {
+    currentAnswerRef.current = nextValue;
+    setCurrentAnswer(nextValue);
+    if (speech.isListening) {
+      speech.syncManualEdit(nextValue);
     }
   };
 
@@ -504,7 +483,7 @@ function SecureInterview() {
       const end = e.target.selectionEnd;
       const value = e.target.value;
       const newValue = value.substring(0, start) + "    " + value.substring(end);
-      setCurrentAnswer(newValue);
+      handleAnswerChange(newValue);
       setTimeout(() => {
         if (e.target) {
           e.target.selectionStart = e.target.selectionEnd = start + 4;
@@ -517,7 +496,7 @@ function SecureInterview() {
     const activeQuestions = questions.length > 0 ? questions : DEFAULT_QUESTIONS;
     const currentQ = activeQuestions[currentIndex] || activeQuestions[0];
     if (currentQ.code_template) {
-      setCurrentAnswer(currentQ.code_template);
+      handleAnswerChange(currentQ.code_template);
     }
   };
 
@@ -653,18 +632,58 @@ function SecureInterview() {
                     </button>
                   )}
 
-                  {!isProgramming && recognitionSupported && (
-                    <button
-                      type="button"
-                      onClick={toggleRecording}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
-                        isRecording
-                          ? "bg-red-500 text-white animate-pulse"
-                          : "bg-neutral-800 text-neutral-300 hover:bg-neutral-700"
-                      }`}
-                    >
-                      <span>{isRecording ? "⏹ Stop Dictation" : "🎤 Speech-to-Text"}</span>
-                    </button>
+                  {!isProgramming && speech.isSupported && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        data-speech-control="true"
+                        aria-label="Dictation language"
+                        value={speech.language}
+                        onChange={(e) => speech.setLanguage(e.target.value)}
+                        className="rounded-full border border-neutral-700 bg-neutral-900 px-2.5 py-1 text-[11px] text-neutral-300 outline-none focus:border-neutral-500"
+                      >
+                        {SPEECH_LANGUAGE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      {!speech.isListening && (
+                        <button
+                          type="button"
+                          data-speech-control="true"
+                          onClick={() =>
+                            speech.isTestingMic ? speech.stopMicTest() : speech.startMicTest()
+                          }
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition cursor-pointer ${
+                            speech.isTestingMic
+                              ? "border-emerald-500/60 bg-emerald-950/60 text-emerald-300"
+                              : "border-neutral-700 bg-neutral-900 text-neutral-300 hover:bg-neutral-800"
+                          }`}
+                        >
+                          <span>{speech.isTestingMic ? "⏹ Stop Mic Test" : "🎙 Test Mic"}</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        data-speech-control="true"
+                        onClick={toggleRecording}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium transition cursor-pointer ${
+                          speech.isListening
+                            ? "bg-red-500 text-white animate-pulse"
+                            : "bg-neutral-800 text-neutral-300 hover:bg-neutral-700"
+                        }`}
+                      >
+                        <span>{speech.isListening ? "⏹ Pause Voice" : "🎤 Resume Voice"}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {!isProgramming && !speech.isSupported && (
+                    <span className="rounded-full border border-neutral-800 bg-neutral-900 px-3 py-1 text-[11px] text-neutral-400">
+                      Voice dictation requires Chrome or Edge
+                    </span>
                   )}
                 </div>
               </div>
@@ -672,7 +691,7 @@ function SecureInterview() {
               <textarea
                 rows={isProgramming ? 12 : 7}
                 value={currentAnswer}
-                onChange={(e) => setCurrentAnswer(e.target.value)}
+                onChange={(e) => handleAnswerChange(e.target.value)}
                 onKeyDown={isProgramming ? handleKeyDown : undefined}
                 placeholder={
                   isProgramming
@@ -685,12 +704,100 @@ function SecureInterview() {
                     : "text-neutral-100 resize-none"
                 }`}
               />
-              {interimTranscript && (
-                <p className="mt-2 rounded-lg border border-cyan-900/50 bg-cyan-950/20 px-3 py-2 text-xs italic text-cyan-200/80">
-                  Live transcript: {interimTranscript}
+              {!isProgramming && speech.isTestingMic && !speech.isListening && (
+                <div className="mt-2 rounded-lg border border-emerald-900/60 bg-emerald-950/20 px-3 py-2.5 text-xs text-emerald-200 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium">
+                      Mic Test: {speech.activeMicLabel || "Active Microphone"}
+                    </span>
+                    <span className="flex items-center gap-2 text-[11px] text-neutral-300">
+                      <span>Level</span>
+                      <span className="inline-block w-24 h-2 rounded-full bg-neutral-800 overflow-hidden">
+                        <span
+                          className={`block h-full transition-all duration-75 ${speech.micLevel > 4 ? "bg-emerald-400" : "bg-neutral-600"}`}
+                          style={{ width: `${Math.max(4, speech.micLevel)}%` }}
+                        />
+                      </span>
+                      <span className="font-mono w-8 text-right">{speech.micLevel}%</span>
+                    </span>
+                  </div>
+                  {speech.micDevices.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label htmlFor="interview-mic-select" className="text-[11px] text-neutral-400">
+                        Test input:
+                      </label>
+                      <select
+                        id="interview-mic-select"
+                        value={speech.selectedMicId}
+                        onChange={(e) => speech.selectMicDevice(e.target.value)}
+                        className="max-w-xs rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-200 outline-none"
+                      >
+                        {speech.micDevices.map((dev) => (
+                          <option key={dev.deviceId} value={dev.deviceId}>
+                            {dev.label}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-[11px] text-neutral-400">
+                        (Speech-to-Text uses your browser/Windows default mic)
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+              {!isProgramming && speech.micTestError && (
+                <p className="mt-2 rounded-lg border border-red-900/60 bg-red-950/30 px-3 py-2 text-xs text-red-300">
+                  {speech.micTestError}
                 </p>
               )}
-              {speechError && <p className="mt-2 text-xs text-red-300">{speechError}</p>}
+              {!isProgramming && (speech.isListening || speech.statusMessage || speech.interimText) && (
+                <div
+                  className={`mt-2 rounded-lg border px-3 py-2 text-xs space-y-1.5 ${
+                    speech.noSoundWarning
+                      ? "border-amber-800/70 bg-amber-950/30 text-amber-200"
+                      : "border-cyan-900/50 bg-cyan-950/20 text-cyan-200/90"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          speech.soundDetected
+                            ? "bg-emerald-400 animate-pulse"
+                            : speech.noSoundWarning
+                            ? "bg-amber-400 animate-pulse"
+                            : "bg-cyan-400 animate-pulse"
+                        }`}
+                      />
+                      <span>{speech.statusMessage || "Listening..."}</span>
+                    </span>
+                    {speech.noSoundWarning && (
+                      <button
+                        type="button"
+                        data-speech-control="true"
+                        onClick={() => {
+                          manualPausedRef.current = true;
+                          speech.stopAndCommit();
+                          speech.startMicTest();
+                        }}
+                        className="text-[11px] underline text-amber-300 hover:text-amber-100 cursor-pointer"
+                      >
+                        Run Mic Test
+                      </button>
+                    )}
+                  </div>
+                  {speech.interimText && (
+                    <p className="italic text-cyan-100/80">
+                      Hearing: {speech.interimText}
+                    </p>
+                  )}
+                </div>
+              )}
+              {speech.speechError && (
+                <p className="mt-2 rounded-lg border border-red-900/60 bg-red-950/30 px-3 py-2 text-xs text-red-300">
+                  {speech.speechError}
+                </p>
+              )}
             </div>
 
             {/* Next / Submit Button */}
@@ -718,7 +825,7 @@ function SecureInterview() {
 
           {/* Right Proctoring Thumbnail Box */}
           <div className="space-y-4">
-            <AIAssistantFace isListening={isRecording} questionNumber={currentIndex + 1} />
+            <AIAssistantFace isListening={speech.isListening} questionNumber={currentIndex + 1} />
             <div className="rounded-2xl border border-neutral-800 bg-[#141414] p-4 overflow-hidden shadow-xl">
               <div className="flex items-center justify-between mb-3 px-1">
                 <span className="text-xs font-medium text-neutral-400">Live Video Stream</span>
