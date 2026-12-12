@@ -641,18 +641,12 @@ STOP_WORDS = {
 
 def _try_llm_evaluation(question_text: str, answer_text: str) -> Optional[Dict[str, Any]]:
     """
-    Attempts to evaluate the candidate's answer using OpenAI or Google Gemini if API keys exist.
+    Attempts to evaluate the candidate's answer using Google Gemini at temperature=0 if API keys exist.
     """
-    import os
-    import json
-    import urllib.request
+    from .rubric_evaluator import call_gemini_json
 
-    # Check for Gemini API Key
-    gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    if gemini_key:
-        try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
-            prompt = f"""You are an expert technical interviewer. Evaluate this candidate's interview response against the question.
+    try:
+        prompt = f"""You are an expert technical interviewer. Evaluate this candidate's interview response against the question.
 Question: {question_text}
 Candidate Response: {answer_text}
 
@@ -666,47 +660,36 @@ Return strictly valid JSON with this format:
   "overall": float (0-100),
   "feedback": "Concise 1-2 sentence constructive critique of the answer."
 }}"""
-            req_data = json.dumps({
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"response_mime_type": "application/json"}
-            }).encode("utf-8")
-
-            req = urllib.request.Request(url, data=req_data, headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=5) as response:
-                res_body = json.loads(response.read().decode("utf-8"))
-                text_content = res_body["candidates"][0]["content"]["parts"][0]["text"]
-                data = json.loads(text_content)
-                relevance = max(0.0, min(100.0, float(data.get("relevance", 0))))
-                correctness = max(0.0, min(100.0, float(data.get("correctness", 0))))
-                completeness = max(0.0, min(100.0, float(data.get("completeness", 0))))
-                skill_alignment = max(0.0, min(100.0, float(data.get("skill_alignment", 0))))
-                return {
-                    "relevance": round(relevance, 1),
-                    "correctness": round(correctness, 1),
-                    "completeness": round(completeness, 1),
-                    "skill_alignment": round(skill_alignment, 1),
-                    "overall": round(relevance * 0.35 + correctness * 0.30 + completeness * 0.20 + skill_alignment * 0.15, 1),
-                    "feedback": str(data.get("feedback", "AI evaluation completed."))[:500],
-                    "evaluation_method": "llm",
-                    "relevance_confidence": round(relevance, 1),
-                }
-        except Exception as e:
+        data = call_gemini_json(prompt, temperature=0.0, timeout=5)
+        relevance = max(0.0, min(100.0, float(data.get("relevance", 0))))
+        correctness = max(0.0, min(100.0, float(data.get("correctness", 0))))
+        completeness = max(0.0, min(100.0, float(data.get("completeness", 0))))
+        skill_alignment = max(0.0, min(100.0, float(data.get("skill_alignment", 0))))
+        return {
+            "relevance": round(relevance, 1),
+            "correctness": round(correctness, 1),
+            "completeness": round(completeness, 1),
+            "skill_alignment": round(skill_alignment, 1),
+            "overall": round(relevance * 0.35 + correctness * 0.30 + completeness * 0.20 + skill_alignment * 0.15, 1),
+            "feedback": str(data.get("feedback", "AI evaluation completed."))[:500],
+            "evaluation_method": "llm",
+            "relevance_confidence": round(relevance, 1),
+        }
+    except Exception as e:
+        if "not configured" not in str(e):
             print(f"Gemini evaluation fallback: {e}")
 
     return None
 
 
-def evaluate_candidate_answer(question_text: str, answer_text: str) -> Dict[str, Any]:
+def _legacy_evaluate_answer(
+    question_text: str,
+    answer_text: str,
+    starter_code: str = "",
+) -> Dict[str, Any]:
     """
-    Intelligently analyzes and scores candidate interview responses.
-    Evaluates:
-    - Non-answers, filler words, and audio checks (e.g. 'can you hear me') -> Low/Zero Score
-    - Technical vocabulary & subject relevance to the specific question asked
-    - Correctness of concepts and depth of practical implementation
-    - Structural completeness & skill alignment
+    Preserved fallback evaluator using non-answer/echo guards and the trained ML model.
     """
-    # Guard empty/default submissions before any optional LLM call. This makes
-    # a missing answer zero even when an external evaluator is configured.
     raw_text = (answer_text or "").strip()
     normalized_answer = re.sub(r"[^a-zA-Z0-9#\s]", "", raw_text.lower()).strip()
     non_answer_phrases = {
@@ -725,129 +708,37 @@ def evaluate_candidate_answer(question_text: str, answer_text: str) -> Dict[str,
             "relevance_confidence": 100.0,
         }
 
-    # 1. Attempt LLM Evaluation if key configured for substantive answers.
-    llm_res = _try_llm_evaluation(question_text, answer_text)
-    if llm_res:
-        return llm_res
+    from ..ml.features import extract_evaluation_features
+    from ..ml.answer_evaluator_model import predict_answer_evaluation
 
-    # 2. Local Semantic & Technical Analysis Engine
-    clean_text = re.sub(r"[^a-zA-Z0-9\s]", " ", raw_text.lower())
-    words = [w for w in clean_text.split() if w]
-    word_count = len(words)
+    _, diag_meta = extract_evaluation_features(question_text, raw_text, starter_code)
 
-    # Empty or virtually empty answer
-    if word_count < 4:
-        return {
-            "relevance": 0.0,
-            "correctness": 0.0,
-            "completeness": 0.0,
-            "skill_alignment": 0.0,
-            "overall": 0.0,
-            "feedback": "No substantive response was provided for this question."
-        }
+    # Short-circuit invalid echoes, mic checks, or unchanged code stubs before optional LLM calls
+    if diag_meta["is_question_echo"] or diag_meta["code_is_stub"] or diag_meta["is_audio_check_or_filler"]:
+        return predict_answer_evaluation(question_text, raw_text, starter_code)
 
-    # Extract unique words & lexical diversity
-    unique_words = set(words)
-    diversity_ratio = len(unique_words) / word_count if word_count > 0 else 0.0
+    # Trained ML & NLP semantic rubric evaluation
+    return predict_answer_evaluation(question_text, raw_text, starter_code)
 
-    # Calculate filler / greeting word proportion
-    filler_count = sum(1 for w in words if w in GREETING_OR_FILLER_WORDS)
-    filler_ratio = filler_count / word_count if word_count > 0 else 1.0
 
-    # Question domain terms extraction
-    q_clean = re.sub(r"[^a-zA-Z0-9\s]", " ", question_text.lower())
-    q_words = set(w for w in q_clean.split() if len(w) > 2 and w not in GREETING_OR_FILLER_WORDS and w not in STOP_WORDS)
+def evaluate_candidate_answer(
+    question_text: str,
+    answer_text: str,
+    starter_code: str = "",
+) -> Dict[str, Any]:
+    """
+    Evaluates a candidate response via the 3-stage Atomic Rubric Checklist + Deterministic Math
+    pipeline, falling back safely to _legacy_evaluate_answer on LLM or JSON errors.
+    """
+    from .rubric_evaluator import evaluate_with_atomic_rubric
 
-    # Matched technical keywords from vocabulary and question. Matching is
-    # token-based rather than raw substring matching to avoid rewarding words
-    # that only happen to contain a technical term.
-    meaningful_candidate_words = set(w for w in unique_words if w not in STOP_WORDS and w not in GREETING_OR_FILLER_WORDS)
-    matched_tech = [w for w in meaningful_candidate_words if w in TECHNICAL_INDICATORS or w in KNOWN_TECH_SKILLS]
-    question_overlap = [w for w in meaningful_candidate_words if w in q_words]
-
-    # Compare the answer to the question's meaningful vocabulary. This is a
-    # stronger relevance signal than simply counting technical words.
-    overlap_ratio = len(question_overlap) / max(len(q_words), 1)
-    question_similarity = SequenceMatcher(None, clean_text, q_clean).ratio()
-    has_explanation = any(token in unique_words for token in {
-        "because", "therefore", "however", "tradeoff", "tradeoffs", "example",
-        "first", "then", "finally", "measure", "test", "monitor"
-    })
-
-    # --- CRITICAL FILTER 1: Gibberish / Repeated Mic Test / Audio Check Detection ---
-    is_filler_heavy = filler_ratio >= 0.50
-    is_extremely_repetitive = word_count >= 8 and diversity_ratio <= 0.30
-    has_no_technical_content = len(matched_tech) == 0 and len(question_overlap) == 0
-
-    if (is_filler_heavy or is_extremely_repetitive) and has_no_technical_content:
-        return {
-            "relevance": 5.0,
-            "correctness": 5.0,
-            "completeness": 5.0,
-            "skill_alignment": 5.0,
-            "overall": 5.0,
-            "feedback": "Response contained audio check phrases or filler words ('can you hear me') and did not provide a technical answer."
-        }
-
-    # --- CRITICAL FILTER 2: Completely Off-Topic Answer ---
-    if has_no_technical_content:
-        return {
-            "relevance": 10.0,
-            "correctness": 15.0,
-            "completeness": 10.0,
-            "skill_alignment": 10.0,
-            "overall": 11.2,
-            "feedback": "Response is completely off-topic and does not address the technical question or required domain skills."
-        }
-
-    if filler_ratio >= 0.70:
-        return {
-            "relevance": 15.0,
-            "correctness": 15.0,
-            "completeness": 10.0,
-            "skill_alignment": 10.0,
-            "overall": 12.5,
-            "feedback": "Answer was predominantly conversational filler without addressing the technical requirements."
-        }
-
-    # --- TECHNICAL SCORING MATRIX ---
-    # 1. Relevance: Overlap with question domain + presence of relevant concepts
-    rel_score = 20.0 + min(overlap_ratio * 70.0, 55.0) + min(question_similarity * 25.0, 20.0) + (5.0 if has_explanation else 0.0)
-    relevance = min(round(rel_score, 1), 98.0)
-
-    # 2. Correctness proxy: concept coverage, coherent explanation signals,
-    # and low repetition. Without an external model this is explicitly a
-    # confidence-weighted estimate, never a claim of formal fact checking.
-    corr_score = 25.0 + min(len(matched_tech) * 12.0, 36.0) + (20.0 if has_explanation else 0.0) + (14.0 if diversity_ratio > 0.55 else 0.0)
-    correctness = min(round(corr_score, 1), 96.0)
-
-    # 3. Completeness: Substantive length + variety of explanations
-    comp_score = 25.0 + (25.0 if word_count >= 15 else 0) + (25.0 if word_count >= 30 else 0) + (15.0 if word_count >= 50 else 0) + (10.0 if len(matched_tech) >= 2 else 0)
-    completeness = min(round(comp_score, 1), 95.0)
-
-    # 4. Skill Alignment: Specific framework/tech matches
-    skill_score = 25.0 + min(len(matched_tech) * 18.0, 60.0) + (12.0 if any(w in unique_words for w in ["production", "scale", "pipeline", "database", "api", "architecture"]) else 0)
-    skill_alignment = min(round(skill_score, 1), 98.0)
-
-    overall = round((relevance * 0.35 + correctness * 0.30 + completeness * 0.20 + skill_alignment * 0.15), 1)
-
-    # Formulate precise constructive feedback
-    if overall >= 80.0:
-        feedback = "Strong technical explanation with clear domain terminology, solid methodology, and relevant production context."
-    elif overall >= 60.0:
-        feedback = "Adequate conceptual understanding shown, but could benefit from deeper architectural details, trade-offs, and concrete metrics."
-    elif overall >= 35.0:
-        feedback = "Basic high-level mention of concepts, but lacks depth and does not fully address the specific technical requirements of the question."
-    else:
-        feedback = "Response lacked technical substance and failed to address the core subject matter of the question."
-
-    return {
-        "relevance": round(relevance, 1),
-        "correctness": round(correctness, 1),
-        "completeness": round(completeness, 1),
-        "skill_alignment": round(skill_alignment, 1),
-        "overall": overall,
-        "feedback": feedback,
-        "evaluation_method": "heuristic" if not llm_res else "llm",
-        "relevance_confidence": round(min(98.0, 45.0 + overlap_ratio * 55.0), 1),
-    }
+    try:
+        return evaluate_with_atomic_rubric(
+            question_text=question_text,
+            answer_text=answer_text,
+            starter_code=starter_code,
+        )
+    except Exception as exc:
+        if "not configured" not in str(exc):
+            print(f"Atomic rubric evaluator fallback: {exc}")
+        return _legacy_evaluate_answer(question_text, answer_text, starter_code=starter_code)

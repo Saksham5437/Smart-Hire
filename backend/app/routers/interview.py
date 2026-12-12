@@ -129,7 +129,11 @@ def finalize_interview(
         if starter_code and "\n".join(submitted_answer.split()).strip() == "\n".join(starter_code.split()).strip():
             submitted_answer = ""
 
-        eval_result = evaluate_candidate_answer(item.question_text, submitted_answer)
+        eval_result = evaluate_candidate_answer(
+            item.question_text,
+            submitted_answer,
+            starter_code=starter_code,
+        )
         evaluations.append({
             "question_id": item.question_id,
             "question": item.question_text,

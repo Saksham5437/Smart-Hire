@@ -8,6 +8,13 @@ import {
   listAudioInputDevices,
   saveMicDeviceId,
 } from "../../../utils/micMonitor";
+import {
+  createBlazeFaceDetector,
+  createFaceCountStabilizer,
+  detectFacesFallback2D,
+  extractBlazeFaceBoxes,
+  filterAndDeduplicateFaces,
+} from "../../../utils/faceDetection";
 
 function SystemCheck() {
   const { applicationId } = useParams();
@@ -18,6 +25,9 @@ function SystemCheck() {
   const streamRef = useRef(null);
   const screenStreamRef = useRef(null);
   const audioMonitorRef = useRef(null);
+  const blazeDetectorRef = useRef(null);
+  const lastVideoTsRef = useRef(0);
+  const tempCanvasRef = useRef(null);
 
   // Requirement States
   const [cameraActive, setCameraActive] = useState(false);
@@ -295,228 +305,157 @@ function SystemCheck() {
     }
   };
 
-  // 4. Real-Time Face Detection Loop (Shape Detection API with Canvas Pixel/Contour Analyzer Fallback)
+  // 4. Real-Time Face Detection Loop (MediaPipe BlazeFace ML Model with 2D Stabilized Fallback)
   useEffect(() => {
     let isCancelled = false;
+    const stabilizer = createFaceCountStabilizer({
+      windowSize: 6,
+      multiFaceFramesRequired: 3,
+      zeroFaceFramesRequired: 4,
+      lockOnFramesRequired: 2,
+    });
 
-    // Fast computer vision face analyzer on canvas
-    const detectFacesOnCanvas = (videoEl, canvasEl) => {
-      if (!videoEl || videoEl.readyState < 2 || !canvasEl) return { count: 0, boxes: [] };
+    if (!tempCanvasRef.current) {
+      tempCanvasRef.current = document.createElement("canvas");
+      tempCanvasRef.current.width = 160;
+      tempCanvasRef.current.height = 120;
+    }
 
-      const ctx = canvasEl.getContext("2d");
-      const w = 160;
-      const h = 120;
-
-      // Offscreen analysis canvas dimensions
-      canvasEl.width = videoEl.videoWidth || 640;
-      canvasEl.height = videoEl.videoHeight || 480;
-
-      // Create a small temporary canvas to analyze skin-tone & upper facial structure
-      const tempCanvas = document.createElement("canvas");
-      tempCanvas.width = w;
-      tempCanvas.height = h;
+    const detectFacesFallback = (videoEl) => {
+      const tempCanvas = tempCanvasRef.current;
+      const w = tempCanvas.width;
+      const h = tempCanvas.height;
       const tempCtx = tempCanvas.getContext("2d", { willReadFrequently: true });
       tempCtx.drawImage(videoEl, 0, 0, w, h);
 
-      let imgData;
       try {
-        imgData = tempCtx.getImageData(0, 0, w, h);
-      } catch (e) {
-        return { count: 1, boxes: [{ x: 0.25, y: 0.15, width: 0.5, height: 0.65 }] };
+        const imgData = tempCtx.getImageData(0, 0, w, h);
+        const boxes = detectFacesFallback2D(
+          imgData.data,
+          w,
+          h,
+          videoEl.videoWidth || 640,
+          videoEl.videoHeight || 480
+        );
+        return boxes.length;
+      } catch {
+        return 1;
       }
-
-      const data = imgData.data;
-      const skinGrid = new Uint8Array(w * h);
-      let totalSkinPixels = 0;
-
-      // Skin tone detection in YCbCr & RGB space
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const idx = (y * w + x) * 4;
-          const r = data[idx];
-          const g = data[idx + 1];
-          const b = data[idx + 2];
-
-          // Normalized RGB & YCbCr approximation
-          const yVal = 0.299 * r + 0.587 * g + 0.114 * b;
-          const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
-          const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-
-          const isSkin =
-            r > 60 &&
-            g > 40 &&
-            b > 20 &&
-            r > g &&
-            r > b &&
-            Math.abs(r - g) >= 12 &&
-            cb >= 75 &&
-            cb <= 130 &&
-            cr >= 130 &&
-            cr <= 175 &&
-            yVal > 40 &&
-            yVal < 240;
-
-          if (isSkin) {
-            skinGrid[y * w + x] = 1;
-            totalSkinPixels++;
-          }
-        }
-      }
-
-      // Check if candidate is present
-      const minFacePixels = (w * h) * 0.035; // At least 3.5% of frame must be skin
-      if (totalSkinPixels < minFacePixels) {
-        return { count: 0, boxes: [] };
-      }
-
-      // Find horizontal centroid distribution to distinguish single face from multiple separated faces
-      const colHistogram = new Int32Array(w);
-      for (let x = 0; x < w; x++) {
-        let colSum = 0;
-        for (let y = 0; y < h; y++) {
-          if (skinGrid[y * w + x]) colSum++;
-        }
-        colHistogram[x] = colSum;
-      }
-
-      // Identify distinct face peaks separated by low-density valleys
-      const peaks = [];
-      let inPeak = false;
-      let peakStart = 0;
-      let peakMax = 0;
-      const peakThreshold = h * 0.12; // Minimum column height to be a face segment
-
-      for (let x = 0; x < w; x++) {
-        if (colHistogram[x] >= peakThreshold) {
-          if (!inPeak) {
-            inPeak = true;
-            peakStart = x;
-            peakMax = colHistogram[x];
-          } else {
-            if (colHistogram[x] > peakMax) peakMax = colHistogram[x];
-          }
-        } else {
-          if (inPeak) {
-            const peakWidth = x - peakStart;
-            // A realistic face width in a 160px preview is between 15px and 120px
-            if (peakWidth >= 14 && peakMax >= h * 0.18) {
-              peaks.push({ start: peakStart, end: x, width: peakWidth });
-            }
-            inPeak = false;
-          }
-        }
-      }
-      if (inPeak) {
-        const peakWidth = w - peakStart;
-        if (peakWidth >= 14 && peakMax >= h * 0.18) {
-          peaks.push({ start: peakStart, end: w, width: peakWidth });
-        }
-      }
-
-      // Map peaks to bounding boxes on the canvas
-      const boxes = [];
-      peaks.forEach((p) => {
-        // Calculate vertical span for this peak
-        let minY = h;
-        let maxY = 0;
-        for (let y = 0; y < h; y++) {
-          for (let x = p.start; x < p.end; x++) {
-            if (skinGrid[y * w + x]) {
-              if (y < minY) minY = y;
-              if (y > maxY) maxY = y;
-            }
-          }
-        }
-        if (maxY > minY) {
-          boxes.push({
-            x: (p.start / w) * canvasEl.width,
-            y: (minY / h) * canvasEl.height,
-            width: ((p.end - p.start) / w) * canvasEl.width,
-            height: ((maxY - minY) / h) * canvasEl.height,
-          });
-        }
-      });
-
-      const count = boxes.length > 0 ? boxes.length : (totalSkinPixels >= minFacePixels ? 1 : 0);
-      if (count === 1 && boxes.length === 0) {
-        boxes.push({
-          x: canvasEl.width * 0.25,
-          y: canvasEl.height * 0.15,
-          width: canvasEl.width * 0.5,
-          height: canvasEl.height * 0.65,
-        });
-      }
-
-      return { count, boxes };
     };
 
     let nativeDetector = null;
     if ("FaceDetector" in window) {
       try {
         nativeDetector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 5 });
-      } catch (e) {
+      } catch {
         nativeDetector = null;
       }
     }
 
+    // Load local MediaPipe BlazeFace neural detector once
+    if (!blazeDetectorRef.current) {
+      createBlazeFaceDetector()
+        .then((detector) => {
+          if (isCancelled) {
+            detector?.close?.();
+            return;
+          }
+          blazeDetectorRef.current = detector;
+        })
+        .catch((err) => {
+          console.warn("BlazeFace ML initialization fallback:", err);
+        });
+    }
+
+    let isRunningFrame = false;
     const runDetection = async () => {
-      if (isCancelled) return;
+      if (isCancelled || isRunningFrame) return;
 
       const video = videoRef.current;
       const canvas = canvasRef.current;
 
-      if (video && video.readyState >= 2 && canvas && cameraActive) {
-        let detectedCount = 0;
-        let detectedBoxes = [];
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && canvas && cameraActive) {
+        isRunningFrame = true;
+        try {
+          let rawCount = 0;
 
-        if (nativeDetector) {
-          try {
-            const faces = await nativeDetector.detect(video);
-            detectedCount = faces.length;
-            detectedBoxes = faces.map((f) => ({
-              x: f.boundingBox.x,
-              y: f.boundingBox.y,
-              width: f.boundingBox.width,
-              height: f.boundingBox.height,
-            }));
-          } catch (e) {
-            const res = detectFacesOnCanvas(video, canvas);
-            detectedCount = res.count;
-            detectedBoxes = res.boxes;
-          }
-        } else {
-          const res = detectFacesOnCanvas(video, canvas);
-          detectedCount = res.count;
-          detectedBoxes = res.boxes;
-        }
-
-        if (!isCancelled) {
-          setFaceCount(detectedCount);
-
-          if (detectedCount === 1) {
-            setFaceStatusText("1 Face Detected (Verified)");
-          } else if (detectedCount === 0) {
-            setFaceStatusText("No face detected - Please center yourself");
+          if (blazeDetectorRef.current) {
+            try {
+              const ts = Math.max(performance.now(), lastVideoTsRef.current + 1);
+              lastVideoTsRef.current = ts;
+              const result = blazeDetectorRef.current.detectForVideo(video, ts);
+              const boxes = extractBlazeFaceBoxes(result, video.videoWidth, video.videoHeight);
+              rawCount = boxes.length;
+            } catch {
+              rawCount = detectFacesFallback(video);
+            }
+          } else if (nativeDetector) {
+            try {
+              const faces = await nativeDetector.detect(video);
+              const boxes = filterAndDeduplicateFaces(
+                faces.map((f) => ({
+                  x: f.boundingBox.x,
+                  y: f.boundingBox.y,
+                  width: f.boundingBox.width,
+                  height: f.boundingBox.height,
+                  score: 0.85,
+                })),
+                video.videoWidth,
+                video.videoHeight
+              );
+              rawCount = boxes.length;
+            } catch {
+              rawCount = detectFacesFallback(video);
+            }
           } else {
-            setFaceStatusText(`Multiple faces detected (${detectedCount}) - Only 1 person allowed`);
+            rawCount = detectFacesFallback(video);
           }
 
-          // Canvas bounding box rendering removed per user request
-          if (canvas) {
-            const ctx = canvas.getContext("2d");
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
+          if (!isCancelled) {
+            const stableCount = stabilizer.update(rawCount);
+            setFaceCount(stableCount);
+
+            if (stableCount === 1) {
+              setFaceStatusText("1 Face Detected (Verified)");
+            } else if (stableCount === 0) {
+              setFaceStatusText("No face detected - Please center yourself");
+            } else {
+              setFaceStatusText(`Multiple faces detected (${stableCount}) - Only 1 person allowed`);
+            }
+
+            if (canvas) {
+              canvas.width = video.videoWidth || 640;
+              canvas.height = video.videoHeight || 480;
+              const ctx = canvas.getContext("2d");
+              ctx.clearRect(0, 0, canvas.width, canvas.height);
+            }
           }
+        } finally {
+          isRunningFrame = false;
         }
       }
     };
 
-    const interval = setInterval(runDetection, 350);
+    const interval = setInterval(runDetection, 250);
 
     return () => {
       isCancelled = true;
       clearInterval(interval);
     };
   }, [cameraActive]);
+
+  useEffect(() => {
+    return () => {
+      if (blazeDetectorRef.current) {
+        try {
+          blazeDetectorRef.current.close?.();
+        } catch {
+          // Ignore detector close errors on unmount.
+        }
+        blazeDetectorRef.current = null;
+      }
+    };
+  }, []);
 
   // 5. Screen / Tab Share Handler
   const handleStartScreenShare = async () => {
