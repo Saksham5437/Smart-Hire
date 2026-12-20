@@ -11,7 +11,7 @@ from datetime import datetime
 # Add root directory to sys.path so database package can be imported directly
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from database.connection import Base, engine, SessionLocal, DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME
+from database.connection import Base, engine, SessionLocal, DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, DB_SSL_CONFIG
 from database.models import User, Job, Application, UserRole, JobStatus, ApplicationStage
 
 
@@ -23,12 +23,15 @@ def hash_password(password: str) -> str:
 def ensure_database_exists():
     """Ensures that the MySQL database exists before SQLAlchemy connects."""
     try:
-        conn = pymysql.connect(
+        conn_kwargs = dict(
             host=DB_HOST,
             port=int(DB_PORT),
             user=DB_USER,
-            password=DB_PASSWORD
+            password=DB_PASSWORD,
         )
+        if DB_SSL_CONFIG:
+            conn_kwargs["ssl"] = DB_SSL_CONFIG
+        conn = pymysql.connect(**conn_kwargs)
         with conn.cursor() as cursor:
             cursor.execute(f"CREATE DATABASE IF NOT EXISTS `{DB_NAME}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;")
         conn.commit()

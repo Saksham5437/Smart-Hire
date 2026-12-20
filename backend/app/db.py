@@ -1,5 +1,5 @@
 import os
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, urlparse, parse_qs
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 from .env import load_project_env
@@ -13,8 +13,13 @@ _RAW_URL = (
     or ""
 ).strip()
 
+_URL_SSL_REQUIRED = False
+
 if _RAW_URL:
     _parsed = urlparse(_RAW_URL)
+    _query = parse_qs(_parsed.query)
+    _ssl_mode = (_query.get("ssl-mode") or _query.get("ssl_mode") or [""])[0].lower()
+    _URL_SSL_REQUIRED = _ssl_mode in ("required", "verify_ca", "verify_identity", "true", "1")
     DB_USER = _parsed.username or os.getenv("DB_USER") or os.getenv("MYSQLUSER") or "root"
     DB_PASSWORD = _parsed.password if _parsed.password is not None else (os.getenv("DB_PASSWORD") or os.getenv("MYSQLPASSWORD") or "")
     DB_HOST = _parsed.hostname or os.getenv("DB_HOST") or os.getenv("MYSQLHOST") or "localhost"
@@ -27,13 +32,26 @@ else:
     DB_PORT = os.getenv("DB_PORT") or os.getenv("MYSQLPORT") or "3306"
     DB_NAME = os.getenv("DB_NAME") or os.getenv("MYSQLDATABASE") or "smarthire"
 
+_DB_SSL_ENV = os.getenv("DB_SSL", "").strip().lower()
+_IS_REMOTE_HOST = DB_HOST not in ("localhost", "127.0.0.1", "::1")
+_USE_SSL = (
+    _DB_SSL_ENV in ("1", "true", "yes", "required")
+    or _URL_SSL_REQUIRED
+    or (_IS_REMOTE_HOST and _DB_SSL_ENV not in ("0", "false", "no", "disabled"))
+)
+_DB_SSL_CA = os.getenv("DB_SSL_CA", "").strip()
+DB_SSL_CONFIG = ({"ca": _DB_SSL_CA} if _DB_SSL_CA else {"check_hostname": False}) if _USE_SSL else None
+
 SQLALCHEMY_DATABASE_URL = (
     f"mysql+pymysql://{quote_plus(DB_USER)}:{quote_plus(DB_PASSWORD)}"
     f"@{DB_HOST}:{DB_PORT}/{DB_NAME}"
 )
 
+_CONNECT_ARGS = {"ssl": DB_SSL_CONFIG} if DB_SSL_CONFIG else {}
+
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
+    connect_args=_CONNECT_ARGS,
     pool_pre_ping=True,
     pool_recycle=3600
 )

@@ -13,16 +13,8 @@ services:
         value: production
       - key: SMARTHIRE_SECRET_KEY
         generateValue: true
-      - key: DB_HOST
+      - key: DATABASE_URL
         sync: false
-      - key: DB_PORT
-        value: "3306"
-      - key: DB_USER
-        sync: false
-      - key: DB_PASSWORD
-        sync: false
-      - key: DB_NAME
-        value: railway
       - key: FRONTEND_URL
         sync: false
       - key: CORS_ORIGINS

@@ -91,14 +91,14 @@ node --test frontend/src/utils/speechToText.test.js frontend/src/utils/textToSpe
 
 ---
 
-## Deploying to Production (Railway MySQL + Render + Vercel)
+## Deploying to Production (Free MySQL + Render + Vercel)
 
-1. **Railway (MySQL Database):**
-   - Create a MySQL service in Railway and copy its **Public Networking** `MYSQL_PUBLIC_URL` (or `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, `MYSQLPASSWORD`, `MYSQLDATABASE`).
-   - Run `python database/init_db.py` once locally with `DATABASE_URL` set to `MYSQL_PUBLIC_URL` to create tables and seed demo accounts.
+1. **Free Cloud MySQL (Aiven for MySQL Free or TiDB Cloud Serverless):**
+   - Create a free MySQL database on **Aiven** (no credit card required, 1 GB free) or **TiDB Cloud** (5 GB free) and copy its connection URI (`mysql://user:pass@host:port/dbname?ssl-mode=REQUIRED`).
+   - Run `python database/init_db.py` once locally with `DATABASE_URL` set to that URI to create tables and seed demo accounts (TLS/SSL is handled automatically).
 2. **Render (FastAPI Backend via `render.yaml`):**
    - Create a Blueprint or Web Service from this repo (`rootDir: backend`, `buildCommand: pip install -r requirements.txt`, `startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT`).
-   - Set `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` (or `DATABASE_URL`), `GEMINI_API_KEY`, `FRONTEND_URL`, and `CORS_ORIGINS`.
+   - Set `DATABASE_URL` (your Aiven/TiDB connection URI), `GEMINI_API_KEY`, `FRONTEND_URL`, and `CORS_ORIGINS`.
 3. **Vercel (React Frontend via `frontend/vercel.json`):**
    - Import this repo with **Root Directory** set to `frontend` and **Framework Preset** `Vite`.
    - Set `VITE_API_URL=https://<your-render-service>.onrender.com/api` and deploy.
