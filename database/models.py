@@ -2,7 +2,7 @@ import enum
 from datetime import datetime
 from sqlalchemy import (
     Column, Integer, String, Text, ForeignKey, 
-    DateTime, Enum, Float, JSON
+    DateTime, Enum, Float, JSON, UniqueConstraint
 )
 from sqlalchemy.orm import relationship
 from .connection import Base
@@ -83,6 +83,7 @@ class Job(Base):
 
 class Application(Base):
     __tablename__ = "applications"
+    __table_args__ = (UniqueConstraint("candidate_id", "job_id", name="uq_application_candidate_job"),)
 
     id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     candidate_id = Column(Integer, ForeignKey("users.id"), nullable=False)

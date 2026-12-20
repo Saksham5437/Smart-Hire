@@ -176,8 +176,12 @@ def load_answer_evaluator_model() -> Dict[str, Any]:
         return _CACHED_BUNDLE
 
     if MODEL_PATH.is_file():
-        _CACHED_BUNDLE = joblib.load(MODEL_PATH)
-        return _CACHED_BUNDLE
+        try:
+            _CACHED_BUNDLE = joblib.load(MODEL_PATH)
+            return _CACHED_BUNDLE
+        except Exception:
+            # Retrain cleanly if scikit-learn version differs on a fresh clone.
+            pass
 
     from .dataset import TRAIN_SAMPLES
     return train_answer_evaluator_model(TRAIN_SAMPLES, save_path=MODEL_PATH)
