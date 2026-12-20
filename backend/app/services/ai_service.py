@@ -3,7 +3,7 @@ import re
 import zipfile
 import xml.etree.ElementTree as ET
 from difflib import SequenceMatcher
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 try:
     import pypdf
