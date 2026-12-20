@@ -83,6 +83,23 @@ Open `http://localhost:5173` in Chrome or Edge.
 python backend/tests/verify_rubric_evaluator.py
 python -m unittest backend/tests/test_answer_evaluator.py -v
 
-# Frontend speech, TTS, and face-detection utilities
+# backend + frontend tests
+python backend/tests/verify_rubric_evaluator.py
+python -m unittest backend/tests/test_answer_evaluator.py -v
 node --test frontend/src/utils/speechToText.test.js frontend/src/utils/textToSpeech.test.js frontend/src/utils/faceDetection.test.js
 ```
+
+---
+
+## Deploying to Production (Railway MySQL + Render + Vercel)
+
+1. **Railway (MySQL Database):**
+   - Create a MySQL service in Railway and copy its **Public Networking** `MYSQL_PUBLIC_URL` (or `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, `MYSQLPASSWORD`, `MYSQLDATABASE`).
+   - Run `python database/init_db.py` once locally with `DATABASE_URL` set to `MYSQL_PUBLIC_URL` to create tables and seed demo accounts.
+2. **Render (FastAPI Backend via `render.yaml`):**
+   - Create a Blueprint or Web Service from this repo (`rootDir: backend`, `buildCommand: pip install -r requirements.txt`, `startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT`).
+   - Set `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` (or `DATABASE_URL`), `GEMINI_API_KEY`, `FRONTEND_URL`, and `CORS_ORIGINS`.
+3. **Vercel (React Frontend via `frontend/vercel.json`):**
+   - Import this repo with **Root Directory** set to `frontend` and **Framework Preset** `Vite`.
+   - Set `VITE_API_URL=https://<your-render-service>.onrender.com/api` and deploy.
+   - Copy your Vercel `https://...vercel.app` URL back into Render's `FRONTEND_URL` and `CORS_ORIGINS` env vars.
